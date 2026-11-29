@@ -1,0 +1,124 @@
+import CoreGraphics
+import Foundation
+
+/// A parsed global shortcut in the same form used by macOS keyboard events.
+struct Shortcut: Equatable {
+    let keyCode: CGKeyCode
+    let modifiers: CGEventFlags
+
+    init(_ source: String) throws {
+        // The final token names the key; all preceding tokens must be modifiers.
+        let parts = source.lowercased().split(separator: "+").map(String.init)
+        guard let key = parts.last, !key.isEmpty else { throw ConfigError.invalidShortcut(source) }
+        var flags: CGEventFlags = []
+        for modifier in parts.dropLast() {
+            switch modifier {
+            case "cmd", "command": flags.insert(.maskCommand)
+            case "ctrl", "control": flags.insert(.maskControl)
+            case "alt", "option": flags.insert(.maskAlternate)
+            case "shift": flags.insert(.maskShift)
+            default: throw ConfigError.invalidShortcut(source)
+            }
+        }
+        // These are macOS virtual keycodes, which identify physical keys rather than typed characters.
+        // Named punctuation aliases make keys such as '+' possible despite '+' separating tokens.
+        let keys: [String: CGKeyCode] = [
+            // ANSI letters and digits (keycodes are physical and independent of Shift).
+            "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9,
+            "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17,
+            "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "9": 25, "7": 26,
+            "8": 28, "0": 29, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38,
+            "k": 40, "n": 45, "m": 46,
+
+            // Punctuation keys, available by name where a symbol conflicts with '+' syntax.
+            "equal": 24, "=": 24, "minus": 27, "-": 27,
+            "right-bracket": 30, "]": 30, "left-bracket": 33, "[": 33,
+            "quote": 39, "'": 39, "semicolon": 41, ";": 41, "backslash": 42, "\\": 42,
+            "comma": 43, ",": 43, "slash": 44, "/": 44, "period": 47, ".": 47,
+            "grave": 50, "`": 50,
+
+            // Editing, navigation, arrows, function, and keypad keys.
+            "return": 36, "enter": 36, "tab": 48, "space": 49, "escape": 53,
+            "backspace": 51, "delete": 51, "forward-delete": 117,
+            "home": 115, "end": 119, "page-up": 116, "page-down": 121,
+            "left": 123, "right": 124, "down": 125, "up": 126,
+            "help": 114, "menu": 110,
+            "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97,
+            "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111,
+            "f13": 105, "f14": 107, "f15": 113, "f16": 106, "f17": 64, "f18": 79,
+            "f19": 80, "f20": 90,
+            "keypad-0": 82, "keypad-1": 83, "keypad-2": 84, "keypad-3": 85,
+            "keypad-4": 86, "keypad-5": 87, "keypad-6": 88, "keypad-7": 89,
+            "keypad-8": 91, "keypad-9": 92, "keypad-decimal": 65, "keypad-multiply": 67,
+            "keypad-plus": 69, "keypad-clear": 71, "keypad-divide": 75, "keypad-enter": 76,
+            "keypad-minus": 78, "keypad-equal": 81,
+            "section": 10, "yen": 93, "underscore": 94, "keypad-comma": 95,
+            "eisu": 102, "kana": 104
+        ]
+        guard let code = keys[key] else { throw ConfigError.invalidShortcut(source) }
+        keyCode = code
+        modifiers = flags
+    }
+}
+
+/// Errors presented when a shortcut file is malformed or incomplete.
+enum ConfigError: Error, CustomStringConvertible {
+    case invalidShortcut(String)
+    case invalidLine(Int)
+    case missingShortcut(String)
+    case duplicateShortcut(String, String)
+
+    var description: String {
+        switch self {
+        case .invalidShortcut(let value): return "Invalid shortcut '\(value)'"
+        case .invalidLine(let line): return "Invalid config syntax on line \(line)"
+        case .missingShortcut(let name): return "Missing shortcut for \(name)"
+        case .duplicateShortcut(let first, let second): return "\(second) duplicates the shortcut for \(first)"
+        }
+    }
+}
+
+/// The six required layout bindings loaded from the user's config file.
+struct Configuration {
+    let shortcuts: [Layout: Shortcut]
+
+    /// Written by the `init` command when creating a new config file.
+    static let sample = """
+    [shortcuts]
+    left = "ctrl+alt+cmd+left"
+    right = "ctrl+alt+cmd+right"
+    top-left = "ctrl+alt+cmd+1"
+    top-right = "ctrl+alt+cmd+2"
+    bottom-left = "ctrl+alt+cmd+3"
+    bottom-right = "ctrl+alt+cmd+4"
+    """
+
+    init(contents: String) throws {
+        var values: [String: String] = [:]
+        var inShortcuts = false
+        for (index, rawLine) in contents.components(separatedBy: .newlines).enumerated() {
+            // This intentionally supports the small TOML subset used by the shortcuts table.
+            let line = rawLine.split(separator: "#", maxSplits: 1).first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
+            if line.isEmpty { continue }
+            if line == "[shortcuts]" { inShortcuts = true; continue }
+            guard inShortcuts, let equals = line.firstIndex(of: "=") else { throw ConfigError.invalidLine(index + 1) }
+            let name = line[..<equals].trimmingCharacters(in: .whitespaces)
+            let rawValue = line[line.index(after: equals)...].trimmingCharacters(in: .whitespaces)
+            guard rawValue.count >= 2, rawValue.first == "\"", rawValue.last == "\"" else { throw ConfigError.invalidLine(index + 1) }
+            values[name] = String(rawValue.dropFirst().dropLast())
+        }
+        var parsed: [Layout: Shortcut] = [:]
+        // Require every action so a missing binding cannot silently disable a layout.
+        for layout in Layout.allCases {
+            guard let value = values[layout.rawValue] else { throw ConfigError.missingShortcut(layout.rawValue) }
+            parsed[layout] = try Shortcut(value)
+        }
+        // A single key chord cannot distinguish two layouts, so reject duplicates up front.
+        for a in Layout.allCases {
+            for b in Layout.allCases where a.rawValue < b.rawValue {
+                if parsed[a] == parsed[b] { throw ConfigError.duplicateShortcut(a.rawValue, b.rawValue) }
+            }
+        }
+        shortcuts = parsed
+    }
+}
