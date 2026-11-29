@@ -1,7 +1,16 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import Darwin
 import Foundation
+
+private struct TilingWindow {
+    let element: AXUIElement
+    let application: AXUIElement
+    let bundleIdentifier: String?
+}
+
+private typealias AXWindowIDGetter = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
 
 /// Owns the global event tap and applies layouts through macOS Accessibility APIs.
 // The tap callback and deferred work are both serialized on the main run loop.
@@ -88,22 +97,16 @@ final class WindowTiler: @unchecked Sendable {
         }
         let window = focusedWindow as! AXUIElement
 
-        var positionValue: CFTypeRef?
-        var sizeValue: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &positionValue) == .success,
-              AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &sizeValue) == .success,
-              let positionValue, let sizeValue else {
+        guard let activeFrame = readFrame(of: window) else {
             fputs("The focused window does not expose a movable and resizable frame.\n", stderr)
             return
         }
-        var position = CGPoint.zero
-        var size = CGSize.zero
-        guard AXValueGetValue(positionValue as! AXValue, .cgPoint, &position),
-              AXValueGetValue(sizeValue as! AXValue, .cgSize, &size) else { return }
+        let position = activeFrame.origin
+        let size = activeFrame.size
 
         // Accessibility uses a top-left origin; AppKit uses a bottom-left origin.
         // Convert the window frame to AppKit coordinates to find its current display.
-        let primaryTop = NSScreen.screens.first?.frame.maxY ?? 0
+        let primaryTop = NSScreen.screens.first?.frame.maxY ?? 0
         let cocoaPoint = CGPoint(x: position.x, y: primaryTop - position.y - size.height)
         let center = CGPoint(x: cocoaPoint.x + size.width / 2, y: cocoaPoint.y + size.height / 2)
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(center) }) ?? NSScreen.main else { return }
@@ -137,11 +140,139 @@ final class WindowTiler: @unchecked Sendable {
                             width: size.width,
                             height: size.height)
         }
-        let targetPosition = CGPoint(x: target.minX, y: primaryTop - target.maxY)
-        let targetFrame = CGRect(origin: targetPosition, size: target.size)
+        var peerWindows: [TilingWindow] = []
+        var peerFrames: [CGRect] = []
+        var operationTarget = target
+        if let layout = command.layout {
+            // Snapshot the other visible, resizable windows before changing any frames.
+            peerWindows = visibleResizableWindows(on: screen, excluding: window)
+            let plan = BinarySplitTiler.plan(layout: layout,
+                                             in: screen.visibleFrame,
+                                             requestedAnchor: target,
+                                             peerCount: peerWindows.count)
+            operationTarget = plan.anchor
+            peerFrames = plan.peerFrames
+            fputs("Tiling plan for \(command.rawValue): \(peerWindows.count) peer window(s), anchor \(plan.anchor), peer frames \(plan.peerFrames).\n", stderr)
+        }
+
+        let targetPosition = CGPoint(x: operationTarget.minX, y: primaryTop - operationTarget.maxY)
+        let targetFrame = CGRect(origin: targetPosition, size: operationTarget.size)
         let bundleIdentifier = NSRunningApplication(processIdentifier: processID)?.bundleIdentifier
         guard adjustFrame(targetFrame, of: window, in: app, bundleIdentifier: bundleIdentifier) else { return }
-        fputs("Applied \(command.rawValue) to the window.\n", stderr)
+
+        // Keep the focused window at its chosen anchor; only the peer windows receive split frames.
+        var tiledPeerCount = 0
+        for (peer, frame) in zip(peerWindows, peerFrames) {
+            let peerPosition = CGPoint(x: frame.minX, y: primaryTop - frame.maxY)
+            let peerTarget = CGRect(origin: peerPosition, size: frame.size)
+            if adjustFrame(peerTarget, of: peer.element, in: peer.application, bundleIdentifier: peer.bundleIdentifier) {
+                tiledPeerCount += 1
+            }
+        }
+        if command.layout != nil {
+            fputs("Applied \(command.rawValue); tiled \(tiledPeerCount) of \(peerFrames.count) peer window(s).\n", stderr)
+        } else {
+            fputs("Applied \(command.rawValue).\n", stderr)
+        }
+    }
+
+    /// Gets regular windows visible on this display in CGWindowList stacking order,
+    /// then matches each visible window to an Accessibility element for resizing.
+    private func visibleResizableWindows(on screen: NSScreen, excluding activeWindow: AXUIElement) -> [TilingWindow] {
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        guard let entries = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else { return [] }
+        let primaryTop = NSScreen.screens.first?.frame.maxY ?? 0
+        let ownProcessID = ProcessInfo.processInfo.processIdentifier
+        let activeWindowID = accessibilityWindowID(activeWindow)
+        let onScreenEntries = entries.compactMap { entry -> (pid_t, CGWindowID, CGRect)? in
+            guard let pid = (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  let windowID = (entry[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  let layer = (entry[kCGWindowLayer as String] as? NSNumber)?.intValue,
+                  let alpha = (entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue,
+                  layer == 0, alpha > 0.01,
+                  let bounds = entry[kCGWindowBounds as String] as? NSDictionary else { return nil }
+            var frame = CGRect.zero
+            guard CGRectMakeWithDictionaryRepresentation(bounds, &frame), !frame.isEmpty else { return nil }
+            let cocoaCenter = CGPoint(x: frame.midX, y: primaryTop - frame.midY)
+            guard screen.frame.contains(cocoaCenter) else { return nil }
+            return (pid, windowID, frame)
+        }
+
+        var applicationWindows: [pid_t: (AXUIElement, [AXUIElement], String?)] = [:]
+        var matchedWindows: [pid_t: [AXUIElement]] = [:]
+        var result: [TilingWindow] = []
+        for (pid, windowID, cgFrame) in onScreenEntries
+            where pid != ownProcessID && windowID != activeWindowID {
+            if applicationWindows[pid] == nil {
+                let application = AXUIElementCreateApplication(pid)
+                var rawWindows: CFTypeRef?
+                guard AXUIElementCopyAttributeValue(application, kAXWindowsAttribute as CFString, &rawWindows) == .success,
+                      let windows = rawWindows as? [AXUIElement] else { continue }
+                let bundleIdentifier = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+                applicationWindows[pid] = (application, windows, bundleIdentifier)
+            }
+            guard let (application, windows, bundleIdentifier) = applicationWindows[pid] else { continue }
+
+            // Rectangle and other window managers use this private mapping when available.
+            // Match by process and frame below if the symbol is absent or returns no ID.
+            let exactWindow = windows.first { candidate in
+                !isWindowAlreadyMatched(candidate, for: pid, in: matchedWindows)
+                    && !CFEqual(candidate, activeWindow)
+                    && accessibilityWindowID(candidate) == windowID
+            }
+            let window = exactWindow ?? windows
+                .filter { !isWindowAlreadyMatched($0, for: pid, in: matchedWindows) && !CFEqual($0, activeWindow) }
+                .compactMap { candidate -> (AXUIElement, CGRect, CGFloat)? in
+                    guard isStandardWindow(candidate),
+                          let frame = readFrame(of: candidate) else { return nil }
+                    let distance = frameDistance(frame, from: cgFrame)
+                    return (candidate, frame, distance)
+                }
+                .filter { $0.2 <= 24 }
+                .min { $0.2 < $1.2 }?.0
+            guard let window, isStandardWindow(window), isWindowMovableAndResizable(window) else { continue }
+            if let frame = readFrame(of: window), frameDistance(frame, from: cgFrame) > 24,
+               accessibilityWindowID(window) != windowID { continue }
+            matchedWindows[pid, default: []].append(window)
+            result.append(TilingWindow(element: window, application: application,
+                                       bundleIdentifier: bundleIdentifier))
+        }
+        return result
+    }
+
+    private func isWindowAlreadyMatched(_ candidate: AXUIElement, for pid: pid_t,
+                                        in matchedWindows: [pid_t: [AXUIElement]]) -> Bool {
+        matchedWindows[pid, default: []].contains { CFEqual($0, candidate) }
+    }
+
+    private func isStandardWindow(_ window: AXUIElement) -> Bool {
+        var role: CFTypeRef?
+        return AXUIElementCopyAttributeValue(window, kAXRoleAttribute as CFString, &role) == .success
+            && (role as? String) == (kAXWindowRole as String)
+    }
+
+    private func isWindowMovableAndResizable(_ window: AXUIElement) -> Bool {
+        var canMove = DarwinBoolean(false)
+        var canResize = DarwinBoolean(false)
+        return AXUIElementIsAttributeSettable(window, kAXPositionAttribute as CFString, &canMove) == .success
+            && canMove.boolValue
+            && AXUIElementIsAttributeSettable(window, kAXSizeAttribute as CFString, &canResize) == .success
+            && canResize.boolValue
+    }
+
+    private func accessibilityWindowID(_ window: AXUIElement) -> CGWindowID? {
+        guard let handle = dlopen(nil, RTLD_LAZY),
+              let symbol = dlsym(handle, "_AXUIElementGetWindow") else { return nil }
+        defer { dlclose(handle) }
+        let getWindowID = unsafeBitCast(symbol, to: AXWindowIDGetter.self)
+        var windowID: CGWindowID = 0
+        guard getWindowID(window, &windowID) == .success, windowID != 0 else { return nil }
+        return windowID
+    }
+
+    private func frameDistance(_ lhs: CGRect, from rhs: CGRect) -> CGFloat {
+        abs(lhs.minX - rhs.minX) + abs(lhs.minY - rhs.minY)
+            + abs(lhs.width - rhs.width) + abs(lhs.height - rhs.height)
     }
 
     /// Match Rectangle's frame-update sequence: size, position, size, then read back
@@ -200,8 +331,15 @@ final class WindowTiler: @unchecked Sendable {
             return false
         }
         if let actual, !approximatelyEqual(actual, target) {
-            fputs("The app accepted a different frame: \(actual.debugDescription); requested \(target.debugDescription).\n", stderr)
-            return false
+            // macOS can clamp a window against a display edge or the menu bar by
+            // a small amount even after accepting the position and size changes.
+            // Treat that as a successful move so it does not prevent peer tiling.
+            if isWithinSystemFrameAdjustment(actual, of: target) {
+                fputs("The app adjusted the frame slightly: \(actual.debugDescription); requested \(target.debugDescription).\n", stderr)
+            } else {
+                fputs("The app accepted a different frame: \(actual.debugDescription); requested \(target.debugDescription).\n", stderr)
+                return false
+            }
         }
         return true
     }
@@ -252,6 +390,14 @@ final class WindowTiler: @unchecked Sendable {
 
     private func approximatelyEqual(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
         approximatelyEqual(lhs.origin, rhs.origin) && approximatelyEqual(lhs.size, rhs.size)
+    }
+
+    private func isWithinSystemFrameAdjustment(_ actual: CGRect, of requested: CGRect) -> Bool {
+        let tolerance: CGFloat = 32
+        return abs(actual.minX - requested.minX) <= tolerance
+            && abs(actual.minY - requested.minY) <= tolerance
+            && abs(actual.width - requested.width) <= tolerance
+            && abs(actual.height - requested.height) <= tolerance
     }
 
     private static func isKnownChromiumBrowser(_ bundleIdentifier: String?) -> Bool {

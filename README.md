@@ -1,6 +1,6 @@
 # Simple Window Tiler
 
-Simple Tiler is a macOS command-line window tiler. It listens for configurable global shortcuts and moves the focused window into a screen region.
+Simple Tiler is a macOS command-line window tiler. It listens for configurable global shortcuts, places the focused window in a screen region, and tiles other visible windows around it.
 
 ## Build and run
 
@@ -35,6 +35,6 @@ Available modifiers are `cmd`, `ctrl`, `alt`, and `shift`. Keys include letters,
 
 ## Behavior
 
-The focused window is moved and resized to the selected half or corner quarter of its display. Display shortcuts move it to the nearest display on that side while preserving its size and relative position. The menu bar and Dock are excluded.
+The focused window reserves the selected half or corner quarter of its display. Other visible, resizable windows on the active Space and display divide the remaining area using binary splits. If one other window remains after a quarter is selected, the focused window expands to its same-side half. Display shortcuts move the focused window to the nearest display on that side while preserving its size and relative position. The menu bar and Dock are excluded.
 
 `run` stays in the foreground until interrupted with Ctrl-C and prints when it is listening. Press a configured shortcut while a regular app window is focused to move and resize it. macOS Accessibility access is required.
