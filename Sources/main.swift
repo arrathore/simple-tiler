@@ -1,5 +1,5 @@
 import Foundation
-git
+
 let defaultConfigURL = FileManager.default.homeDirectoryForCurrentUser
     .appendingPathComponent("Library/Application Support/simple-tiler/config.toml")
 

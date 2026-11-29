@@ -9,6 +9,7 @@ final class WindowTiler {
     private let flagMask: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift]
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
+    private var suppressedKeyUps: Set<CGKeyCode> = []
 
     init(configuration: Configuration) { self.configuration = configuration }
 
@@ -20,7 +21,9 @@ final class WindowTiler {
             fputs("Grant Accessibility access to this executable in System Settings > Privacy & Security > Accessibility, then run it again.\nExecutable: \(CommandLine.arguments[0])\n", stderr)
             throw NSError(domain: "simple-tiler", code: 1)
         }
-        let mask = CGEventMask(1) << CGEventType.keyDown.rawValue
+        // Listen for both halves of a matched keystroke so the target app sees neither one.
+        let mask = (CGEventMask(1) << CGEventType.keyDown.rawValue)
+            | (CGEventMask(1) << CGEventType.keyUp.rawValue)
         // Keep both the tap and its run-loop source alive while listening in this process.
         guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
                                           options: .defaultTap, eventsOfInterest: mask,
@@ -44,10 +47,15 @@ final class WindowTiler {
         }
         // Ignore unrelated keys and combinations, allowing normal input to reach the frontmost app.
         let code = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
+        if event.type == .keyUp, suppressedKeyUps.remove(code) != nil {
+            return nil
+        }
+        guard event.type == .keyDown else { return Unmanaged.passUnretained(event) }
         let flags = event.flags.intersection(flagMask)
         guard let match = configuration.shortcuts.first(where: { $0.value.keyCode == code && $0.value.modifiers == flags }) else {
             return Unmanaged.passUnretained(event)
         }
+        suppressedKeyUps.insert(code)
         fputs("Shortcut detected: \(match.key.rawValue)\n", stderr)
         placeFocusedWindow(match.key)
         return nil
