@@ -1,7 +1,38 @@
 # Simple Window Tiler
 
-This is a macOS tiling window manager for my own use. The concept is
-that I can move a window to a portion of the screen with a keyboard
-shortcut, and the remaining windows tile around my selection. I've
-tried other TWMs on macOS, but none seem to meet my requirements, so
-I'm building my own instead
+Simple Tiler is a macOS command-line window tiler. It listens for configurable global shortcuts and moves the focused window into a screen region.
+
+## Build and run
+
+Requires macOS 13 or newer and Swift 6. Build and initialize the default config with:
+
+```sh
+swift build -c release
+swift run simple-tiler init
+swift run simple-tiler validate
+swift run simple-tiler run
+```
+
+The executable is created at `.build/release/simple-tiler`. `run` requests Accessibility access, which is needed to listen for and consume global shortcuts and to move or resize windows. Approve it in the macOS prompt, then run the command again. If no prompt appears, add the printed executable path in **System Settings > Privacy & Security > Accessibility**. If it does not appear in the list, click **+**, press **Cmd-Shift-G**, and enter the path.
+
+## Configuration
+
+The default config is `~/Library/Application Support/simple-tiler/config.toml`. Use `simple-tiler init` to create it. Pass `--config PATH` to use a different file.
+
+```toml
+[shortcuts]
+left = "ctrl+alt+cmd+left"
+right = "ctrl+alt+cmd+right"
+top-left = "ctrl+alt+cmd+1"
+top-right = "ctrl+alt+cmd+2"
+bottom-left = "ctrl+alt+cmd+3"
+bottom-right = "ctrl+alt+cmd+4"
+```
+
+Available modifiers are `cmd`, `ctrl`, `alt`, and `shift`. Keys include letters, digits, punctuation, arrows, navigation keys, `f1` through `f20`, and numeric keypad keys. Use names such as `equal`, `minus`, `left-bracket`, and `keypad-1` when a punctuation symbol conflicts with the `+` separator. Run `simple-tiler validate` to check the file and duplicate bindings.
+
+## Behavior
+
+The focused window is moved and resized to the selected half or corner quarter of its display. The menu bar and Dock are excluded.
+
+`run` stays in the foreground until interrupted with Ctrl-C and prints when it is listening. Press a configured shortcut while a regular app window is focused to move and resize it. macOS Accessibility access is required.
