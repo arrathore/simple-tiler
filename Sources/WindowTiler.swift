@@ -4,7 +4,8 @@ import CoreGraphics
 import Foundation
 
 /// Owns the global event tap and applies layouts through macOS Accessibility APIs.
-final class WindowTiler {
+// The tap callback and deferred work are both serialized on the main run loop.
+final class WindowTiler: @unchecked Sendable {
     private let configuration: Configuration
     private let flagMask: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift]
     private var eventTap: CFMachPort?
@@ -56,23 +57,33 @@ final class WindowTiler {
             return Unmanaged.passUnretained(event)
         }
         suppressedKeyUps.insert(code)
-        fputs("Shortcut detected: \(match.key.rawValue)\n", stderr)
-        apply(match.key)
+
+        let command = match.key
+        fputs("Shortcut detected: \(command.rawValue)\n", stderr)
+        // AX calls can take much longer in some apps (Firefox in particular).
+        // Return from the event-tap callback before touching another process so macOS
+        // does not time out and disable the global shortcut listener.
+        let targetApp = NSWorkspace.shared.frontmostApplication
+        let targetProcessID = targetApp?.processIdentifier
+        let targetAppName = targetApp?.localizedName ?? "the frontmost app"
+        DispatchQueue.main.async { [weak self] in
+            guard let targetProcessID else {
+                fputs("Could not determine the frontmost app.\n", stderr)
+                return
+            }
+            self?.apply(command, processID: targetProcessID, appName: targetAppName)
+        }
         return nil
     }
 
-    private func apply(_ command: WindowCommand) {
-        guard let frontmostApp = NSWorkspace.shared.frontmostApplication else {
-            fputs("Could not determine the frontmost app.\n", stderr)
-            return
-        }
-        let app = AXUIElementCreateApplication(frontmostApp.processIdentifier)
+    private func apply(_ command: WindowCommand, processID: pid_t, appName: String) {
+        let app = AXUIElementCreateApplication(processID)
         var focusedWindow: CFTypeRef?
         // Query this app directly because it is the window the user was working in before the shortcut.
         let windowResult = AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &focusedWindow)
         guard windowResult == .success,
               let focusedWindow else {
-            fputs("Could not read the focused window in \(frontmostApp.localizedName ?? "the frontmost app") (Accessibility error \(windowResult.rawValue)). Focus a standard app window and try again.\n", stderr)
+            fputs("Could not read the focused window in \(appName) (Accessibility error \(windowResult.rawValue)). Focus a standard app window and try again.\n", stderr)
             return
         }
         let window = focusedWindow as! AXUIElement
@@ -92,7 +103,7 @@ final class WindowTiler {
 
         // Accessibility uses a top-left origin; AppKit uses a bottom-left origin.
         // Convert the window frame to AppKit coordinates to find its current display.
-        let primaryTop = NSScreen.screens.first?.frame.maxY ?? 0
+        let primaryTop = NSScreen.screens.first?.frame.maxY ?? 0
         let cocoaPoint = CGPoint(x: position.x, y: primaryTop - position.y - size.height)
         let center = CGPoint(x: cocoaPoint.x + size.width / 2, y: cocoaPoint.y + size.height / 2)
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(center) }) ?? NSScreen.main else { return }
@@ -126,18 +137,138 @@ final class WindowTiler {
                             width: size.width,
                             height: size.height)
         }
-        var axPosition = CGPoint(x: target.minX, y: primaryTop - target.maxY)
-        var axSize = CGSize(width: target.width, height: target.height)
-        guard let newPosition = AXValueCreate(.cgPoint, &axPosition), let newSize = AXValueCreate(.cgSize, &axSize) else { return }
-        
-        // Move first, then resize; some apps reset the size when a window is repositioned.
-        let positionResult = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, newPosition)
-        let sizeResult = AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, newSize)
-        guard sizeResult == .success && positionResult == .success else {
-            fputs("Window move/resize failed (size: \(sizeResult.rawValue), position: \(positionResult.rawValue)). Check Accessibility access and try a different app window.\n", stderr)
-            return
-        }
+        let targetPosition = CGPoint(x: target.minX, y: primaryTop - target.maxY)
+        let targetFrame = CGRect(origin: targetPosition, size: target.size)
+        let bundleIdentifier = NSRunningApplication(processIdentifier: processID)?.bundleIdentifier
+        guard adjustFrame(targetFrame, of: window, in: app, bundleIdentifier: bundleIdentifier) else { return }
         fputs("Applied \(command.rawValue) to the window.\n", stderr)
+    }
+
+    /// Match Rectangle's frame-update sequence: size, position, size, then read back
+    /// what the target app actually accepted and correct any clamping or repositioning.
+    private func adjustFrame(_ target: CGRect, of window: AXUIElement, in app: AXUIElement, bundleIdentifier: String?) -> Bool {
+        let enhancedUIAttribute = "AXEnhancedUserInterface" as CFString
+        var enhancedValue: CFTypeRef?
+        let enhancedRead = AXUIElementCopyAttributeValue(app, enhancedUIAttribute, &enhancedValue)
+        let enhancedWasEnabled = enhancedRead == .success && (enhancedValue as? Bool) == true
+        let assistiveTechnologyIsEnabled = NSWorkspace.shared.isVoiceOverEnabled
+            || NSWorkspace.shared.isSwitchControlEnabled
+        let shouldRestoreEnhancedUI = assistiveTechnologyIsEnabled
+            || !Self.isKnownChromiumBrowser(bundleIdentifier)
+
+        var disabledEnhancedUI = false
+        if enhancedWasEnabled {
+            disabledEnhancedUI = AXUIElementSetAttributeValue(app, enhancedUIAttribute, kCFBooleanFalse) == .success
+            if disabledEnhancedUI {
+                fputs("Temporarily disabled AXEnhancedUserInterface for the window adjustment.\n", stderr)
+            }
+        }
+        defer {
+            // Rectangle's automatic policy leaves this off for Chromium apps unless
+            // VoiceOver or Switch Control is active; other apps get their prior state back.
+            if enhancedWasEnabled && disabledEnhancedUI && shouldRestoreEnhancedUI {
+                _ = AXUIElementSetAttributeValue(app, enhancedUIAttribute, kCFBooleanTrue)
+            }
+        }
+
+        var positionResult: AXError = .success
+        var sizeResult: AXError = .success
+        if let before = readFrame(of: window), !approximatelyEqual(before, target) {
+            sizeResult = setSize(target.size, of: window)
+            positionResult = setPosition(target.origin, of: window)
+            // Reapply the requested size after positioning; some apps or display bounds alter it.
+            sizeResult = setSize(target.size, of: window)
+        }
+
+        var actual = readFrame(of: window)
+        if let current = actual, !approximatelyEqual(current.size, target.size) {
+            let minimum = minimumSize(of: window) ?? .zero
+            let feasibleSize = CGSize(width: max(target.width, minimum.width),
+                                      height: max(target.height, minimum.height))
+            if !approximatelyEqual(current.size, feasibleSize) {
+                sizeResult = setSize(feasibleSize, of: window)
+                actual = readFrame(of: window)
+            }
+        }
+        if let current = actual, !approximatelyEqual(current.origin, target.origin) {
+            positionResult = setPosition(target.origin, of: window)
+            actual = readFrame(of: window)
+        }
+
+        guard sizeResult == .success && positionResult == .success else {
+            fputs("Window move/resize failed (size: \(sizeResult.rawValue), position: \(positionResult.rawValue)).\n", stderr)
+            return false
+        }
+        if let actual, !approximatelyEqual(actual, target) {
+            fputs("The app accepted a different frame: \(actual.debugDescription); requested \(target.debugDescription).\n", stderr)
+            return false
+        }
+        return true
+    }
+
+    private func readFrame(of window: AXUIElement) -> CGRect? {
+        var positionValue: CFTypeRef?
+        var sizeValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &positionValue) == .success,
+              AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &sizeValue) == .success,
+              let positionValue, let sizeValue else { return nil }
+        var position = CGPoint.zero
+        var size = CGSize.zero
+        guard AXValueGetValue(positionValue as! AXValue, .cgPoint, &position),
+              AXValueGetValue(sizeValue as! AXValue, .cgSize, &size) else { return nil }
+        return CGRect(origin: position, size: size)
+    }
+
+    private func setPosition(_ position: CGPoint, of window: AXUIElement) -> AXError {
+        var position = position
+        guard let value = AXValueCreate(.cgPoint, &position) else { return .failure }
+        return AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, value)
+    }
+
+    private func setSize(_ size: CGSize, of window: AXUIElement) -> AXError {
+        var size = size
+        guard let value = AXValueCreate(.cgSize, &size) else { return .failure }
+        return AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, value)
+    }
+
+    private func minimumSize(of window: AXUIElement) -> CGSize? {
+        for attribute in ["AXMinSize", "AXMinimumSize"] {
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(window, attribute as CFString, &value) == .success,
+                  let value else { continue }
+            var size = CGSize.zero
+            if AXValueGetValue(value as! AXValue, .cgSize, &size) { return size }
+        }
+        return nil
+    }
+
+    private func approximatelyEqual(_ lhs: CGPoint, _ rhs: CGPoint) -> Bool {
+        abs(lhs.x - rhs.x) <= 1 && abs(lhs.y - rhs.y) <= 1
+    }
+
+    private func approximatelyEqual(_ lhs: CGSize, _ rhs: CGSize) -> Bool {
+        abs(lhs.width - rhs.width) <= 1 && abs(lhs.height - rhs.height) <= 1
+    }
+
+    private func approximatelyEqual(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
+        approximatelyEqual(lhs.origin, rhs.origin) && approximatelyEqual(lhs.size, rhs.size)
+    }
+
+    private static func isKnownChromiumBrowser(_ bundleIdentifier: String?) -> Bool {
+        guard let bundleIdentifier else { return false }
+        let browserFamilies = [
+            "com.google.Chrome", "org.chromium.Chromium", "com.microsoft.edgemac",
+            "com.brave.Browser", "com.vivaldi.Vivaldi", "com.operasoftware.Opera",
+            "com.operasoftware.OperaNext", "com.operasoftware.OperaDeveloper",
+            "com.operasoftware.OperaNightly", "com.operasoftware.OperaGX",
+            "com.operasoftware.OperaGXNext", "com.operasoftware.OperaGXDeveloper",
+            "com.operasoftware.OperaGXNightly",
+            "company.thebrowser.Browser", "company.thebrowser.dia", "ai.perplexity.comet",
+            "com.openai.atlas"
+        ]
+        return browserFamilies.contains {
+            bundleIdentifier == $0 || bundleIdentifier.hasPrefix("\($0).")
+        }
     }
 
     /// Select the closest horizontally placed display, preferring one that overlaps vertically.
