@@ -57,11 +57,11 @@ final class WindowTiler {
         }
         suppressedKeyUps.insert(code)
         fputs("Shortcut detected: \(match.key.rawValue)\n", stderr)
-        placeFocusedWindow(match.key)
+        apply(match.key)
         return nil
     }
 
-    private func placeFocusedWindow(_ layout: Layout) {
+    private func apply(_ command: WindowCommand) {
         guard let frontmostApp = NSWorkspace.shared.frontmostApplication else {
             fputs("Could not determine the frontmost app.\n", stderr)
             return
@@ -96,14 +96,36 @@ final class WindowTiler {
         let cocoaPoint = CGPoint(x: position.x, y: primaryTop - position.y - size.height)
         let center = CGPoint(x: cocoaPoint.x + size.width / 2, y: cocoaPoint.y + size.height / 2)
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(center) }) ?? NSScreen.main else { return }
-        let area = screen.visibleFrame
-        
-        // The layout fractions are applied to visibleFrame, excluding the menu bar and Dock.
-        let (x, y, width, height) = layout.rectangle
-        let target = CGRect(x: area.minX + area.width * x,
+        let target: CGRect
+        if let layout = command.layout {
+            // The layout fractions are applied to visibleFrame, excluding the menu bar and Dock.
+            let area = screen.visibleFrame
+            let (x, y, width, height) = layout.rectangle
+            target = CGRect(x: area.minX + area.width * x,
                             y: area.minY + area.height * y,
                             width: area.width * width,
                             height: area.height * height)
+        } else {
+            let direction: CGFloat = command == .displayLeft ? -1 : 1
+            guard let destination = adjacentScreen(to: screen, direction: direction) else {
+                fputs("No display found to the \(direction < 0 ? "left" : "right") of this window.\n", stderr)
+                return
+            }
+            let sourceArea = screen.visibleFrame
+            let destinationArea = destination.visibleFrame
+            // Preserve the window's size and relative position on the destination display.
+            let relativeX = (cocoaPoint.x - sourceArea.minX) / sourceArea.width
+            let relativeY = (cocoaPoint.y - sourceArea.minY) / sourceArea.height
+            let proposedX = destinationArea.minX + relativeX * destinationArea.width
+            let proposedY = destinationArea.minY + relativeY * destinationArea.height
+            // Keep the frame inside the destination where possible; oversized windows start at its edge.
+            let maxX = max(destinationArea.minX, destinationArea.maxX - size.width)
+            let maxY = max(destinationArea.minY, destinationArea.maxY - size.height)
+            target = CGRect(x: min(max(proposedX, destinationArea.minX), maxX),
+                            y: min(max(proposedY, destinationArea.minY), maxY),
+                            width: size.width,
+                            height: size.height)
+        }
         var axPosition = CGPoint(x: target.minX, y: primaryTop - target.maxY)
         var axSize = CGSize(width: target.width, height: target.height)
         guard let newPosition = AXValueCreate(.cgPoint, &axPosition), let newSize = AXValueCreate(.cgSize, &axSize) else { return }
@@ -115,7 +137,24 @@ final class WindowTiler {
             fputs("Window move/resize failed (size: \(sizeResult.rawValue), position: \(positionResult.rawValue)). Check Accessibility access and try a different app window.\n", stderr)
             return
         }
-        fputs("Moved window to \(layout.rawValue).\n", stderr)
+        fputs("Applied \(command.rawValue) to the window.\n", stderr)
+    }
+
+    /// Select the closest horizontally placed display, preferring one that overlaps vertically.
+    private func adjacentScreen(to source: NSScreen, direction: CGFloat) -> NSScreen? {
+        let candidates = NSScreen.screens.filter { candidate in
+            direction < 0 ? candidate.frame.midX < source.frame.midX : candidate.frame.midX > source.frame.midX
+        }
+        let overlapping = candidates.filter { candidate in
+            min(source.frame.maxY, candidate.frame.maxY) > max(source.frame.minY, candidate.frame.minY)
+        }
+        let pool = overlapping.isEmpty ? candidates : overlapping
+        return pool.min { first, second in
+            let firstDistance = abs(first.frame.midX - source.frame.midX)
+            let secondDistance = abs(second.frame.midX - source.frame.midX)
+            if firstDistance != secondDistance { return firstDistance < secondDistance }
+            return abs(first.frame.midY - source.frame.midY) < abs(second.frame.midY - source.frame.midY)
+        }
     }
 }
 

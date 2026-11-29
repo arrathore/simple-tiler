@@ -80,7 +80,13 @@ enum ConfigError: Error, CustomStringConvertible {
 
 /// The six required layout bindings loaded from the user's config file.
 struct Configuration {
-    let shortcuts: [Layout: Shortcut]
+    let shortcuts: [WindowCommand: Shortcut]
+
+    // New commands have defaults so config files created by older versions still load.
+    private static let addedCommandDefaults: [WindowCommand: String] = [
+        .displayLeft: "ctrl+alt+cmd+shift+left",
+        .displayRight: "ctrl+alt+cmd+shift+right"
+    ]
 
     /// Written by the `init` command when creating a new config file.
     static let sample = """
@@ -91,6 +97,8 @@ struct Configuration {
     top-right = "ctrl+alt+cmd+2"
     bottom-left = "ctrl+alt+cmd+3"
     bottom-right = "ctrl+alt+cmd+4"
+    display-left = "ctrl+alt+cmd+shift+left"
+    display-right = "ctrl+alt+cmd+shift+right"
     """
 
     init(contents: String) throws {
@@ -107,15 +115,17 @@ struct Configuration {
             guard rawValue.count >= 2, rawValue.first == "\"", rawValue.last == "\"" else { throw ConfigError.invalidLine(index + 1) }
             values[name] = String(rawValue.dropFirst().dropLast())
         }
-        var parsed: [Layout: Shortcut] = [:]
+        var parsed: [WindowCommand: Shortcut] = [:]
         // Require every action so a missing binding cannot silently disable a layout.
-        for layout in Layout.allCases {
-            guard let value = values[layout.rawValue] else { throw ConfigError.missingShortcut(layout.rawValue) }
-            parsed[layout] = try Shortcut(value)
+        for command in WindowCommand.allCases {
+            guard let value = values[command.rawValue] ?? Self.addedCommandDefaults[command] else {
+                throw ConfigError.missingShortcut(command.rawValue)
+            }
+            parsed[command] = try Shortcut(value)
         }
-        // A single key chord cannot distinguish two layouts, so reject duplicates up front.
-        for a in Layout.allCases {
-            for b in Layout.allCases where a.rawValue < b.rawValue {
+        // A single key chord cannot distinguish two commands, so reject duplicates up front.
+        for a in WindowCommand.allCases {
+            for b in WindowCommand.allCases where a.rawValue < b.rawValue {
                 if parsed[a] == parsed[b] { throw ConfigError.duplicateShortcut(a.rawValue, b.rawValue) }
             }
         }

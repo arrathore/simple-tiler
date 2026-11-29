@@ -18,3 +18,12 @@ enum Layout: String, CaseIterable {
         }
     }
 }
+
+/// A configured command. Display moves are commands without a screen-region layout.
+enum WindowCommand: String, CaseIterable {
+    case left, right, topLeft = "top-left", topRight = "top-right"
+    case bottomLeft = "bottom-left", bottomRight = "bottom-right"
+    case displayLeft = "display-left", displayRight = "display-right"
+
+    var layout: Layout? { Layout(rawValue: rawValue) }
+}
