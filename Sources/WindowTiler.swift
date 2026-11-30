@@ -119,6 +119,15 @@ final class WindowTiler: @unchecked Sendable {
                             y: area.minY + area.height * y,
                             width: area.width * width,
                             height: area.height * height)
+        } else if command == .center {
+            target = CGRect(origin: CGPoint(x: screen.visibleFrame.midX - size.width / 2,
+                                            y: screen.visibleFrame.midY - size.height / 2), size: size)
+        } else if command == .almostMaximize {
+            let area = screen.visibleFrame
+            let targetSize = CGSize(width: area.width * 0.9, height: area.height * 0.9)
+            target = CGRect(x: area.midX - targetSize.width / 2,
+                            y: area.midY - targetSize.height / 2,
+                            width: targetSize.width, height: targetSize.height)
         } else {
             let direction: CGFloat = command == .displayLeft ? -1 : 1
             guard let destination = adjacentScreen(to: screen, direction: direction) else {

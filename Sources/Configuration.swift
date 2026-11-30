@@ -85,7 +85,9 @@ struct Configuration {
     // New commands have defaults so config files created by older versions still load.
     private static let addedCommandDefaults: [WindowCommand: String] = [
         .displayLeft: "ctrl+alt+cmd+shift+left",
-        .displayRight: "ctrl+alt+cmd+shift+right"
+        .displayRight: "ctrl+alt+cmd+shift+right",
+        .center: "ctrl+alt+cmd+5",
+        .almostMaximize: "ctrl+alt+cmd+6"
     ]
 
     /// Written by the `init` command when creating a new config file.
@@ -99,6 +101,8 @@ struct Configuration {
     bottom-right = "ctrl+alt+cmd+4"
     display-left = "ctrl+alt+cmd+shift+left"
     display-right = "ctrl+alt+cmd+shift+right"
+    center = "ctrl+alt+cmd+5"
+    almost-maximize = "ctrl+alt+cmd+6"
     """
 
     init(contents: String) throws {

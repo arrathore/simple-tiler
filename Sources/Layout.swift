@@ -24,6 +24,7 @@ enum WindowCommand: String, CaseIterable {
     case left, right, topLeft = "top-left", topRight = "top-right"
     case bottomLeft = "bottom-left", bottomRight = "bottom-right"
     case displayLeft = "display-left", displayRight = "display-right"
+    case center, almostMaximize = "almost-maximize"
 
     var layout: Layout? { Layout(rawValue: rawValue) }
 }

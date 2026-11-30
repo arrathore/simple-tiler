@@ -29,12 +29,14 @@ bottom-left = "ctrl+alt+cmd+3"
 bottom-right = "ctrl+alt+cmd+4"
 display-left = "ctrl+alt+cmd+shift+left"
 display-right = "ctrl+alt+cmd+shift+right"
+center = "ctrl+alt+cmd+5"
+almost-maximize = "ctrl+alt+cmd+6"
 ```
 
 Available modifiers are `cmd`, `ctrl`, `alt`, and `shift`. Keys include letters, digits, punctuation, arrows, navigation keys, `f1` through `f20`, and numeric keypad keys. Use names such as `equal`, `minus`, `left-bracket`, and `keypad-1` when a punctuation symbol conflicts with the `+` separator. Run `simple-tiler validate` to check the file and duplicate bindings.
 
 ## Behavior
 
-The focused window reserves the selected half or corner quarter of its display. Other visible, resizable windows on the active Space and display divide the remaining area using binary splits. If one other window remains after a quarter is selected, the focused window expands to its same-side half. Display shortcuts move the focused window to the nearest display on that side while preserving its size and relative position. The menu bar and Dock are excluded.
+The focused window reserves the selected half or corner quarter of its display. Other visible, resizable windows on the active Space and display divide the remaining area using binary splits. If one other window remains after a quarter is selected, the focused window expands to its same-side half. Display shortcuts move the focused window to the nearest display on that side while preserving its size and relative position. Center moves the focused window to the center of its display without resizing it; almost-maximize centers it at 90% of the usable display area. These commands leave other windows alone. The menu bar and Dock are excluded.
 
 `run` stays in the foreground until interrupted with Ctrl-C and prints when it is listening. Press a configured shortcut while a regular app window is focused to move and resize it. macOS Accessibility access is required.
