@@ -8,6 +8,7 @@ private struct TilingWindow {
     let element: AXUIElement
     let application: AXUIElement
     let bundleIdentifier: String?
+    let currentFrame: CGRect
 }
 
 private typealias AXWindowIDGetter = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
@@ -160,7 +161,10 @@ final class WindowTiler: @unchecked Sendable {
                                              requestedAnchor: target,
                                              peerCount: peerWindows.count)
             operationTarget = plan.anchor
-            peerFrames = plan.peerFrames
+            let assignment = BinarySplitTiler.minimumMovementAssignment(
+                currentFrames: peerWindows.map(\.currentFrame),
+                targetFrames: plan.peerFrames)
+            peerFrames = assignment.map { plan.peerFrames[$0] }
             fputs("Tiling plan for \(command.rawValue): \(peerWindows.count) peer window(s), anchor \(plan.anchor), peer frames \(plan.peerFrames).\n", stderr)
         }
 
@@ -241,13 +245,19 @@ final class WindowTiler: @unchecked Sendable {
                 }
                 .filter { $0.2 <= 24 }
                 .min { $0.2 < $1.2 }?.0
-            guard let window, isStandardWindow(window), isWindowMovableAndResizable(window) else { continue }
-            if let frame = readFrame(of: window), frameDistance(frame, from: cgFrame) > 24,
+            guard let window, isStandardWindow(window), isWindowMovableAndResizable(window),
+                  let accessibilityFrame = readFrame(of: window) else { continue }
+            if frameDistance(accessibilityFrame, from: cgFrame) > 24,
                accessibilityWindowID(window) != windowID { continue }
-            guard readFrame(of: window) != nil else { continue }
             matchedWindows[pid, default: []].append(window)
+            // AX uses top-left coordinates; tile frames use AppKit's bottom-left coordinates.
+            let currentFrame = CGRect(x: accessibilityFrame.minX,
+                                      y: primaryTop - accessibilityFrame.maxY,
+                                      width: accessibilityFrame.width,
+                                      height: accessibilityFrame.height)
             result.append(TilingWindow(element: window, application: application,
-                                       bundleIdentifier: bundleIdentifier))
+                                       bundleIdentifier: bundleIdentifier,
+                                       currentFrame: currentFrame))
         }
         return result
     }

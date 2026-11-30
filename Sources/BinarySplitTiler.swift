@@ -60,6 +60,71 @@ enum BinarySplitTiler {
         return TilingPlan(anchor: anchor, peerFrames: peerFrames)
     }
 
+    /// Returns a target-frame index for each current frame, minimizing total
+    /// straight-line movement between their origins.
+    static func minimumMovementAssignment(currentFrames: [CGRect], targetFrames: [CGRect]) -> [Int] {
+        let count = currentFrames.count
+        guard count > 0, count == targetFrames.count else { return [] }
+
+        // Hungarian algorithm. Iteration order and strict comparisons make
+        // equal-cost assignments deterministic in input order.
+        var rowPotential = Array(repeating: 0.0, count: count + 1)
+        var columnPotential = Array(repeating: 0.0, count: count + 1)
+        var matchedRow = Array(repeating: 0, count: count + 1)
+        var previousColumn = Array(repeating: 0, count: count + 1)
+
+        for row in 1...count {
+            matchedRow[0] = row
+            var currentColumn = 0
+            var minimumReducedCost = Array(repeating: Double.infinity, count: count + 1)
+            var used = Array(repeating: false, count: count + 1)
+
+            repeat {
+                used[currentColumn] = true
+                let currentRow = matchedRow[currentColumn]
+                var delta = Double.infinity
+                var nextColumn = 0
+
+                for column in 1...count where !used[column] {
+                    let dx = Double(currentFrames[currentRow - 1].minX - targetFrames[column - 1].minX)
+                    let dy = Double(currentFrames[currentRow - 1].minY - targetFrames[column - 1].minY)
+                    let cost = hypot(dx, dy)
+                    let reducedCost = cost - rowPotential[currentRow] - columnPotential[column]
+                    if reducedCost < minimumReducedCost[column] {
+                        minimumReducedCost[column] = reducedCost
+                        previousColumn[column] = currentColumn
+                    }
+                    if minimumReducedCost[column] < delta {
+                        delta = minimumReducedCost[column]
+                        nextColumn = column
+                    }
+                }
+
+                for column in 0...count {
+                    if used[column] {
+                        rowPotential[matchedRow[column]] += delta
+                        columnPotential[column] -= delta
+                    } else {
+                        minimumReducedCost[column] -= delta
+                    }
+                }
+                currentColumn = nextColumn
+            } while matchedRow[currentColumn] != 0
+
+            repeat {
+                let priorColumn = previousColumn[currentColumn]
+                matchedRow[currentColumn] = matchedRow[priorColumn]
+                currentColumn = priorColumn
+            } while currentColumn != 0
+        }
+
+        var assignment = Array(repeating: 0, count: count)
+        for column in 1...count {
+            assignment[matchedRow[column] - 1] = column - 1
+        }
+        return assignment
+    }
+
     private static func distribute(_ count: Int, across regions: [CGRect]) -> [Int] {
         let totalArea = regions.reduce(CGFloat.zero) { $0 + $1.width * $1.height }
         let quotas = regions.map { CGFloat(count) * $0.width * $0.height / totalArea }
