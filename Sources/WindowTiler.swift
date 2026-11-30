@@ -158,17 +158,19 @@ final class WindowTiler: @unchecked Sendable {
         let targetPosition = CGPoint(x: operationTarget.minX, y: primaryTop - operationTarget.maxY)
         let targetFrame = CGRect(origin: targetPosition, size: operationTarget.size)
         let bundleIdentifier = NSRunningApplication(processIdentifier: processID)?.bundleIdentifier
-        guard adjustFrame(targetFrame, of: window, in: app, bundleIdentifier: bundleIdentifier) else { return }
+        _ = adjustFrame(targetFrame, of: window, in: app, bundleIdentifier: bundleIdentifier)
 
-        // Keep the focused window at its chosen anchor; only the peer windows receive split frames.
+        // Apply each planned frame once using Rectangle's size-first sequence.
         var tiledPeerCount = 0
         for (peer, frame) in zip(peerWindows, peerFrames) {
             let peerPosition = CGPoint(x: frame.minX, y: primaryTop - frame.maxY)
             let peerTarget = CGRect(origin: peerPosition, size: frame.size)
-            if adjustFrame(peerTarget, of: peer.element, in: peer.application, bundleIdentifier: peer.bundleIdentifier) {
+            if adjustFrame(peerTarget, of: peer.element, in: peer.application,
+                           bundleIdentifier: peer.bundleIdentifier) {
                 tiledPeerCount += 1
             }
         }
+
         if command.layout != nil {
             fputs("Applied \(command.rawValue); tiled \(tiledPeerCount) of \(peerFrames.count) peer window(s).\n", stderr)
         } else {
@@ -233,6 +235,7 @@ final class WindowTiler: @unchecked Sendable {
             guard let window, isStandardWindow(window), isWindowMovableAndResizable(window) else { continue }
             if let frame = readFrame(of: window), frameDistance(frame, from: cgFrame) > 24,
                accessibilityWindowID(window) != windowID { continue }
+            guard readFrame(of: window) != nil else { continue }
             matchedWindows[pid, default: []].append(window)
             result.append(TilingWindow(element: window, application: application,
                                        bundleIdentifier: bundleIdentifier))
@@ -275,8 +278,8 @@ final class WindowTiler: @unchecked Sendable {
             + abs(lhs.width - rhs.width) + abs(lhs.height - rhs.height)
     }
 
-    /// Match Rectangle's frame-update sequence: size, position, size, then read back
-    /// what the target app actually accepted and correct any clamping or repositioning.
+    /// Resize, measure the accepted frame, correct any size error, then position
+    /// and verify the final frame.
     private func adjustFrame(_ target: CGRect, of window: AXUIElement, in app: AXUIElement, bundleIdentifier: String?) -> Bool {
         let enhancedUIAttribute = "AXEnhancedUserInterface" as CFString
         var enhancedValue: CFTypeRef?
@@ -302,46 +305,94 @@ final class WindowTiler: @unchecked Sendable {
             }
         }
 
-        var positionResult: AXError = .success
-        var sizeResult: AXError = .success
-        if let before = readFrame(of: window), !approximatelyEqual(before, target) {
-            sizeResult = setSize(target.size, of: window)
-            positionResult = setPosition(target.origin, of: window)
-            // Reapply the requested size after positioning; some apps or display bounds alter it.
-            sizeResult = setSize(target.size, of: window)
+        guard var actual = readFrame(of: window) else { return false }
+        let initialServerFrame = accessibilityWindowID(window).flatMap(windowServerFrame)
+        // AX and WindowServer can report different extents for the same window
+        // (for example, when the title bar is outside the AX content bounds).
+        // Preserve that measured inset so the WindowServer frame fills the tile.
+        let accessibilityTarget: CGRect
+        if let initialServerFrame {
+            accessibilityTarget = CGRect(
+                x: target.minX - (initialServerFrame.minX - actual.minX),
+                y: target.minY - (initialServerFrame.minY - actual.minY),
+                width: target.width - (initialServerFrame.width - actual.width),
+                height: target.height - (initialServerFrame.height - actual.height))
+        } else {
+            accessibilityTarget = target
         }
 
-        var actual = readFrame(of: window)
-        if let current = actual, !approximatelyEqual(current.size, target.size) {
-            let minimum = minimumSize(of: window) ?? .zero
-            let feasibleSize = CGSize(width: max(target.width, minimum.width),
-                                      height: max(target.height, minimum.height))
-            if !approximatelyEqual(current.size, feasibleSize) {
-                sizeResult = setSize(feasibleSize, of: window)
-                actual = readFrame(of: window)
+        if !approximatelyEqual(actual.size, accessibilityTarget.size) {
+            guard setSize(accessibilityTarget.size, of: window) == .success,
+                  let resized = readFrame(of: window) else {
+                fputs("Window resize failed.\n", stderr)
+                return false
+            }
+            actual = resized
+
+            // Correct from the measured error. Accessibility accepts an absolute
+            // size, so applying this delta requests the target size.
+            if !approximatelyEqual(actual.size, accessibilityTarget.size) {
+                let widthError = accessibilityTarget.width - actual.size.width
+                let heightError = accessibilityTarget.height - actual.size.height
+                let correction = CGSize(width: actual.size.width + widthError,
+                                        height: actual.size.height + heightError)
+                guard setSize(correction, of: window) == .success,
+                      let corrected = readFrame(of: window) else {
+                    fputs("Window size correction failed.\n", stderr)
+                    return false
+                }
+                actual = corrected
             }
         }
-        if let current = actual, !approximatelyEqual(current.origin, target.origin) {
-            positionResult = setPosition(target.origin, of: window)
-            actual = readFrame(of: window)
-        }
 
-        guard sizeResult == .success && positionResult == .success else {
-            fputs("Window move/resize failed (size: \(sizeResult.rawValue), position: \(positionResult.rawValue)).\n", stderr)
-            return false
+        if !approximatelyEqual(actual.origin, accessibilityTarget.origin) {
+            guard setPosition(accessibilityTarget.origin, of: window) == .success else {
+                fputs("Window move failed.\n", stderr)
+                return false
+            }
         }
-        if let actual, !approximatelyEqual(actual, target) {
-            // macOS can clamp a window against a display edge or the menu bar by
-            // a small amount even after accepting the position and size changes.
-            // Treat that as a successful move so it does not prevent peer tiling.
-            if isWithinSystemFrameAdjustment(actual, of: target) {
-                fputs("The app adjusted the frame slightly: \(actual.debugDescription); requested \(target.debugDescription).\n", stderr)
-            } else {
-                fputs("The app accepted a different frame: \(actual.debugDescription); requested \(target.debugDescription).\n", stderr)
+        guard let finalFrame = readFrame(of: window) else { return false }
+        if !approximatelyEqual(finalFrame, accessibilityTarget) {
+            // A size correction can shift the origin, so put it back and verify
+            // the complete frame after all geometry changes.
+            if !approximatelyEqual(finalFrame.size, accessibilityTarget.size),
+               setSize(accessibilityTarget.size, of: window) != .success {
+                fputs("Window final size correction failed.\n", stderr)
+                return false
+            }
+            if !approximatelyEqual(finalFrame.origin, accessibilityTarget.origin),
+               setPosition(accessibilityTarget.origin, of: window) != .success {
+                fputs("Window final reposition failed.\n", stderr)
+                return false
+            }
+            guard let verifiedFrame = readFrame(of: window), approximatelyEqual(verifiedFrame, accessibilityTarget) else {
+                fputs("The app accepted a different frame than requested.\n", stderr)
+                return false
+            }
+        }
+        if initialServerFrame != nil {
+            guard let finalServerFrame = accessibilityWindowID(window).flatMap(windowServerFrame) else {
+                fputs("Could not verify the final WindowServer frame.\n", stderr)
+                return false
+            }
+            guard approximatelyEqual(finalServerFrame, target) else {
+                fputs("WindowServer frame differs from tile: actual \(finalServerFrame.debugDescription), requested \(target.debugDescription).\n", stderr)
                 return false
             }
         }
         return true
+    }
+
+    private func windowServerFrame(of windowID: CGWindowID) -> CGRect? {
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        guard let entries = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]],
+              let entry = entries.first(where: {
+                  ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == windowID
+              }),
+              let bounds = entry[kCGWindowBounds as String] as? NSDictionary else { return nil }
+        var frame = CGRect.zero
+        guard CGRectMakeWithDictionaryRepresentation(bounds, &frame), !frame.isEmpty else { return nil }
+        return frame
     }
 
     private func readFrame(of window: AXUIElement) -> CGRect? {
@@ -369,17 +420,6 @@ final class WindowTiler: @unchecked Sendable {
         return AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, value)
     }
 
-    private func minimumSize(of window: AXUIElement) -> CGSize? {
-        for attribute in ["AXMinSize", "AXMinimumSize"] {
-            var value: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(window, attribute as CFString, &value) == .success,
-                  let value else { continue }
-            var size = CGSize.zero
-            if AXValueGetValue(value as! AXValue, .cgSize, &size) { return size }
-        }
-        return nil
-    }
-
     private func approximatelyEqual(_ lhs: CGPoint, _ rhs: CGPoint) -> Bool {
         abs(lhs.x - rhs.x) <= 1 && abs(lhs.y - rhs.y) <= 1
     }
@@ -390,14 +430,6 @@ final class WindowTiler: @unchecked Sendable {
 
     private func approximatelyEqual(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
         approximatelyEqual(lhs.origin, rhs.origin) && approximatelyEqual(lhs.size, rhs.size)
-    }
-
-    private func isWithinSystemFrameAdjustment(_ actual: CGRect, of requested: CGRect) -> Bool {
-        let tolerance: CGFloat = 32
-        return abs(actual.minX - requested.minX) <= tolerance
-            && abs(actual.minY - requested.minY) <= tolerance
-            && abs(actual.width - requested.width) <= tolerance
-            && abs(actual.height - requested.height) <= tolerance
     }
 
     private static func isKnownChromiumBrowser(_ bundleIdentifier: String?) -> Bool {

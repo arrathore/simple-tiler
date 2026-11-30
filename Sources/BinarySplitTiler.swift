@@ -8,6 +8,9 @@ struct TilingPlan {
 /// Partitions the usable area around the active window, then divides each free
 /// rectangle with a weighted binary tree so its assigned windows get equal area.
 enum BinarySplitTiler {
+    /// Leave a small clearance on both sides of vertical tile boundaries.
+    private static let verticalSplitGap: CGFloat = 25 // magic number from experimentation. TODO figure this out
+
     static func plan(layout: Layout, in area: CGRect, requestedAnchor: CGRect, peerCount: Int) -> TilingPlan {
         guard peerCount > 0 else { return TilingPlan(anchor: requestedAnchor, peerFrames: []) }
 
@@ -23,6 +26,7 @@ enum BinarySplitTiler {
                 anchor = leftHalf(of: area)
                 regions = [rightHalf(of: area)]
             } else {
+                anchor = topLeftQuarter(of: area)
                 regions = [bottomLeftQuarter(of: area), rightHalf(of: area)]
             }
         case .topRight:
@@ -30,6 +34,7 @@ enum BinarySplitTiler {
                 anchor = rightHalf(of: area)
                 regions = [leftHalf(of: area)]
             } else {
+                anchor = topRightQuarter(of: area)
                 regions = [bottomRightQuarter(of: area), leftHalf(of: area)]
             }
         case .bottomLeft:
@@ -37,6 +42,7 @@ enum BinarySplitTiler {
                 anchor = leftHalf(of: area)
                 regions = [rightHalf(of: area)]
             } else {
+                anchor = bottomLeftQuarter(of: area)
                 regions = [topLeftQuarter(of: area), rightHalf(of: area)]
             }
         case .bottomRight:
@@ -44,6 +50,7 @@ enum BinarySplitTiler {
                 anchor = rightHalf(of: area)
                 regions = [leftHalf(of: area)]
             } else {
+                anchor = bottomRightQuarter(of: area)
                 regions = [topRightQuarter(of: area), leftHalf(of: area)]
             }
         }
@@ -86,8 +93,12 @@ enum BinarySplitTiler {
             return split(first, into: firstCount) + split(second, into: secondCount)
         } else {
             let firstHeight = rect.height * firstFraction
-            let first = CGRect(x: rect.minX, y: rect.maxY - firstHeight, width: rect.width, height: firstHeight)
-            let second = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height - firstHeight)
+            let boundary = rect.maxY - firstHeight
+            let halfGap = verticalSplitGap / 2
+            let first = CGRect(x: rect.minX, y: boundary + halfGap,
+                               width: rect.width, height: rect.maxY - boundary - halfGap)
+            let second = CGRect(x: rect.minX, y: rect.minY,
+                                width: rect.width, height: boundary - halfGap - rect.minY)
             return split(first, into: firstCount) + split(second, into: secondCount)
         }
     }
@@ -101,18 +112,22 @@ enum BinarySplitTiler {
     }
 
     private static func topLeftQuarter(of area: CGRect) -> CGRect {
-        CGRect(x: area.minX, y: area.midY, width: area.width / 2, height: area.height / 2)
+        CGRect(x: area.minX, y: area.midY + verticalSplitGap / 2,
+               width: area.width / 2, height: area.height / 2 - verticalSplitGap / 2)
     }
 
     private static func topRightQuarter(of area: CGRect) -> CGRect {
-        CGRect(x: area.midX, y: area.midY, width: area.width / 2, height: area.height / 2)
+        CGRect(x: area.midX, y: area.midY + verticalSplitGap / 2,
+               width: area.width / 2, height: area.height / 2 - verticalSplitGap / 2)
     }
 
     private static func bottomLeftQuarter(of area: CGRect) -> CGRect {
-        CGRect(x: area.minX, y: area.minY, width: area.width / 2, height: area.height / 2)
+        CGRect(x: area.minX, y: area.minY,
+               width: area.width / 2, height: area.height / 2 - verticalSplitGap / 2)
     }
 
     private static func bottomRightQuarter(of area: CGRect) -> CGRect {
-        CGRect(x: area.midX, y: area.minY, width: area.width / 2, height: area.height / 2)
+        CGRect(x: area.midX, y: area.minY,
+               width: area.width / 2, height: area.height / 2 - verticalSplitGap / 2)
     }
 }
