@@ -67,6 +67,7 @@ enum ConfigError: Error, CustomStringConvertible {
     case invalidLine(Int)
     case missingShortcut(String)
     case duplicateShortcut(String, String)
+    case invalidResizeStep
 
     var description: String {
         switch self {
@@ -74,24 +75,34 @@ enum ConfigError: Error, CustomStringConvertible {
         case .invalidLine(let line): return "Invalid config syntax on line \(line)"
         case .missingShortcut(let name): return "Missing shortcut for \(name)"
         case .duplicateShortcut(let first, let second): return "\(second) duplicates the shortcut for \(first)"
+        case .invalidResizeStep: return "resize-step must be a positive whole number of pixels"
         }
     }
 }
 
-/// The six required layout bindings loaded from the user's config file.
+/// Configured shortcut bindings and the window resize increment.
 struct Configuration {
     let shortcuts: [WindowCommand: Shortcut]
+    let resizeStep: CGFloat
+    private static let defaultResizeStep: CGFloat = 50
 
     // New commands have defaults so config files created by older versions still load.
     private static let addedCommandDefaults: [WindowCommand: String] = [
         .displayLeft: "ctrl+alt+cmd+shift+left",
         .displayRight: "ctrl+alt+cmd+shift+right",
         .center: "ctrl+alt+cmd+5",
-        .almostMaximize: "ctrl+alt+cmd+6"
+        .almostMaximize: "ctrl+alt+cmd+6",
+        .increaseHorizontally: "ctrl+alt+cmd+shift+comma",
+        .decreaseHorizontally: "ctrl+alt+cmd+shift+period",
+        .increaseVertically: "ctrl+alt+cmd+shift+right-bracket",
+        .decreaseVertically: "ctrl+alt+cmd+shift+left-bracket"
     ]
 
     /// Written by the `init` command when creating a new config file.
     static let sample = """
+    [settings]
+    resize-step = 50
+
     [shortcuts]
     left = "ctrl+alt+cmd+left"
     right = "ctrl+alt+cmd+right"
@@ -103,21 +114,37 @@ struct Configuration {
     display-right = "ctrl+alt+cmd+shift+right"
     center = "ctrl+alt+cmd+5"
     almost-maximize = "ctrl+alt+cmd+6"
+    increase-horizontally = "ctrl+alt+cmd+shift+comma"
+    decrease-horizontally = "ctrl+alt+cmd+shift+period"
+    increase-vertically = "ctrl+alt+cmd+shift+right-bracket"
+    decrease-vertically = "ctrl+alt+cmd+shift+left-bracket"
     """
 
     init(contents: String) throws {
         var values: [String: String] = [:]
-        var inShortcuts = false
+        var table: String?
+        var resizeStep = Self.defaultResizeStep
         for (index, rawLine) in contents.components(separatedBy: .newlines).enumerated() {
-            // This intentionally supports the small TOML subset used by the shortcuts table.
+            // This intentionally supports the small TOML subset used by settings and shortcuts.
             let line = rawLine.split(separator: "#", maxSplits: 1).first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
             if line.isEmpty { continue }
-            if line == "[shortcuts]" { inShortcuts = true; continue }
-            guard inShortcuts, let equals = line.firstIndex(of: "=") else { throw ConfigError.invalidLine(index + 1) }
+            if line.first == "[", line.last == "]" {
+                let name = String(line.dropFirst().dropLast())
+                guard name == "shortcuts" || name == "settings" else { throw ConfigError.invalidLine(index + 1) }
+                table = name
+                continue
+            }
+            guard let table, let equals = line.firstIndex(of: "=") else { throw ConfigError.invalidLine(index + 1) }
             let name = line[..<equals].trimmingCharacters(in: .whitespaces)
             let rawValue = line[line.index(after: equals)...].trimmingCharacters(in: .whitespaces)
-            guard rawValue.count >= 2, rawValue.first == "\"", rawValue.last == "\"" else { throw ConfigError.invalidLine(index + 1) }
-            values[name] = String(rawValue.dropFirst().dropLast())
+            if table == "settings" {
+                guard name == "resize-step", let parsedStep = Double(rawValue), parsedStep > 0,
+                      parsedStep.isFinite, parsedStep.rounded() == parsedStep else { throw ConfigError.invalidResizeStep }
+                resizeStep = CGFloat(parsedStep)
+            } else {
+                guard rawValue.count >= 2, rawValue.first == "\"", rawValue.last == "\"" else { throw ConfigError.invalidLine(index + 1) }
+                values[name] = String(rawValue.dropFirst().dropLast())
+            }
         }
         var parsed: [WindowCommand: Shortcut] = [:]
         // Require every action so a missing binding cannot silently disable a layout.
@@ -134,5 +161,6 @@ struct Configuration {
             }
         }
         shortcuts = parsed
+        self.resizeStep = resizeStep
     }
 }

@@ -25,6 +25,16 @@ enum WindowCommand: String, CaseIterable {
     case bottomLeft = "bottom-left", bottomRight = "bottom-right"
     case displayLeft = "display-left", displayRight = "display-right"
     case center, almostMaximize = "almost-maximize"
+    case increaseHorizontally = "increase-horizontally", decreaseHorizontally = "decrease-horizontally"
+    case increaseVertically = "increase-vertically", decreaseVertically = "decrease-vertically"
 
     var layout: Layout? { Layout(rawValue: rawValue) }
+
+    var isResize: Bool {
+        switch self {
+        case .increaseHorizontally, .decreaseHorizontally,
+             .increaseVertically, .decreaseVertically: return true
+        default: return false
+        }
+    }
 }

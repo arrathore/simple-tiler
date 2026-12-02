@@ -111,6 +111,8 @@ final class WindowTiler: @unchecked Sendable {
         let cocoaPoint = CGPoint(x: position.x, y: primaryTop - position.y - size.height)
         let center = CGPoint(x: cocoaPoint.x + size.width / 2, y: cocoaPoint.y + size.height / 2)
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(center) }) ?? NSScreen.main else { return }
+        var peerWindows: [TilingWindow] = []
+        var resizeAffectsPeers = false
         let target: CGRect
         if let layout = command.layout {
             // The layout fractions are applied to visibleFrame, excluding the menu bar and Dock.
@@ -129,6 +131,19 @@ final class WindowTiler: @unchecked Sendable {
             target = CGRect(x: area.midX - targetSize.width / 2,
                             y: area.midY - targetSize.height / 2,
                             width: targetSize.width, height: targetSize.height)
+        } else if command.isResize {
+            let area = screen.visibleFrame
+            let currentFrame = CGRect(x: cocoaPoint.x, y: cocoaPoint.y, width: size.width, height: size.height)
+            guard let resized = resizedFrame(for: command, current: currentFrame, in: area,
+                                             step: configuration.resizeStep,
+                                             affectsPeers: &resizeAffectsPeers) else {
+                fputs("Ignored \(command.rawValue); the moving edge has reached its limit.\n", stderr)
+                return
+            }
+            if resizeAffectsPeers {
+                peerWindows = visibleResizableWindows(on: screen, excluding: window)
+            }
+            target = resized
         } else {
             let direction: CGFloat = command == .displayLeft ? -1 : 1
             guard let destination = adjacentScreen(to: screen, direction: direction) else {
@@ -150,7 +165,6 @@ final class WindowTiler: @unchecked Sendable {
                             width: size.width,
                             height: size.height)
         }
-        var peerWindows: [TilingWindow] = []
         var peerFrames: [CGRect] = []
         var operationTarget = target
         if let layout = command.layout {
@@ -166,6 +180,12 @@ final class WindowTiler: @unchecked Sendable {
                 targetFrames: plan.peerFrames)
             peerFrames = assignment.map { plan.peerFrames[$0] }
             fputs("Tiling plan for \(command.rawValue): \(peerWindows.count) peer window(s), anchor \(plan.anchor), peer frames \(plan.peerFrames).\n", stderr)
+        } else if command.isResize && resizeAffectsPeers {
+            let plan = BinarySplitTiler.plan(around: target, in: screen.visibleFrame, peerCount: peerWindows.count)
+            operationTarget = plan.anchor
+            let assignment = BinarySplitTiler.minimumMovementAssignment(
+                currentFrames: peerWindows.map(\.currentFrame), targetFrames: plan.peerFrames)
+            peerFrames = assignment.map { plan.peerFrames[$0] }
         }
 
         let targetPosition = CGPoint(x: operationTarget.minX, y: primaryTop - operationTarget.maxY)
@@ -184,10 +204,98 @@ final class WindowTiler: @unchecked Sendable {
             }
         }
 
-        if command.layout != nil {
+        if command.layout != nil || command.isResize {
             fputs("Applied \(command.rawValue); tiled \(tiledPeerCount) of \(peerFrames.count) peer window(s).\n", stderr)
         } else {
             fputs("Applied \(command.rawValue).\n", stderr)
+        }
+    }
+
+    /// Moves one frame edge by the configured step while holding its opposite edge fixed.
+    private func resizedFrame(for command: WindowCommand, current frame: CGRect,
+                              in area: CGRect, step: CGFloat, affectsPeers: inout Bool) -> CGRect? {
+        // AX frame bounds can sit inside the WindowServer frame by roughly a
+        // title-bar height. Treat that inset as touching the usable boundary.
+        let epsilon: CGFloat = 30
+        switch command {
+        case .increaseHorizontally:
+            let touchesLeft = frame.minX <= area.minX + epsilon
+            let touchesRight = frame.maxX >= area.maxX - epsilon
+            if touchesLeft && touchesRight { return nil }
+            if touchesRight {
+                affectsPeers = true
+                let left = max(area.minX, frame.minX - step)
+                return CGRect(x: left, y: frame.minY, width: frame.maxX - left, height: frame.height)
+            }
+            if touchesLeft {
+                affectsPeers = true
+                let right = min(area.maxX, frame.maxX + step)
+                return CGRect(x: frame.minX, y: frame.minY, width: right - frame.minX, height: frame.height)
+            }
+            let left = max(area.minX, frame.minX - step)
+            let right = min(area.maxX, frame.maxX + step)
+            guard left < frame.minX || right > frame.maxX else { return nil }
+            return CGRect(x: left, y: frame.minY, width: right - left, height: frame.height)
+        case .decreaseHorizontally:
+            let touchesLeft = frame.minX <= area.minX + epsilon
+            let touchesRight = frame.maxX >= area.maxX - epsilon
+            affectsPeers = touchesLeft || touchesRight
+            if touchesLeft && !touchesRight {
+                let right = max(frame.minX + 1, frame.maxX - step)
+                guard right < frame.maxX else { return nil }
+                return CGRect(x: frame.minX, y: frame.minY,
+                              width: right - frame.minX, height: frame.height)
+            }
+            if touchesRight && !touchesLeft {
+                let left = min(frame.maxX - 1, frame.minX + step)
+                guard left > frame.minX else { return nil }
+                return CGRect(x: left, y: frame.minY,
+                              width: frame.maxX - left, height: frame.height)
+            }
+            let delta = min(step, max(0, (frame.width - 1) / 2))
+            guard delta > 0 else { return nil }
+            return CGRect(x: frame.minX + delta, y: frame.minY,
+                          width: frame.width - 2 * delta, height: frame.height)
+        case .increaseVertically:
+            let touchesBottom = frame.minY <= area.minY + epsilon
+            let touchesTop = frame.maxY >= area.maxY - epsilon
+            if touchesBottom && touchesTop { return nil }
+            if touchesTop {
+                affectsPeers = true
+                let bottom = max(area.minY, frame.minY - step)
+                return CGRect(x: frame.minX, y: bottom, width: frame.width, height: frame.maxY - bottom)
+            }
+            if touchesBottom {
+                affectsPeers = true
+                let top = min(area.maxY, frame.maxY + step)
+                return CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: top - frame.minY)
+            }
+            let bottom = max(area.minY, frame.minY - step)
+            let top = min(area.maxY, frame.maxY + step)
+            guard bottom < frame.minY || top > frame.maxY else { return nil }
+            return CGRect(x: frame.minX, y: bottom, width: frame.width, height: top - bottom)
+        case .decreaseVertically:
+            let touchesBottom = frame.minY <= area.minY + epsilon
+            let touchesTop = frame.maxY >= area.maxY - epsilon
+            affectsPeers = touchesBottom || touchesTop
+            if touchesBottom && !touchesTop {
+                let top = max(frame.minY + 1, frame.maxY - step)
+                guard top < frame.maxY else { return nil }
+                return CGRect(x: frame.minX, y: frame.minY,
+                              width: frame.width, height: top - frame.minY)
+            }
+            if touchesTop && !touchesBottom {
+                let bottom = min(frame.maxY - 1, frame.minY + step)
+                guard bottom > frame.minY else { return nil }
+                return CGRect(x: frame.minX, y: bottom,
+                              width: frame.width, height: frame.maxY - bottom)
+            }
+            let delta = min(step, max(0, (frame.height - 1) / 2))
+            guard delta > 0 else { return nil }
+            return CGRect(x: frame.minX, y: frame.minY + delta,
+                          width: frame.width, height: frame.height - 2 * delta)
+        default:
+            return nil
         }
     }
 

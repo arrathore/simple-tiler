@@ -9,7 +9,7 @@ struct TilingPlan {
 /// rectangle with a weighted binary tree so its assigned windows get equal area.
 enum BinarySplitTiler {
     /// Leave a small clearance on both sides of vertical tile boundaries.
-    private static let verticalSplitGap: CGFloat = 25 // magic number from experimentation. TODO figure this out
+    private static let verticalSplitGap: CGFloat = 25 // height of macOS title bar
 
     static func plan(layout: Layout, in area: CGRect, requestedAnchor: CGRect, peerCount: Int) -> TilingPlan {
         guard peerCount > 0 else { return TilingPlan(anchor: requestedAnchor, peerFrames: []) }
@@ -57,6 +57,24 @@ enum BinarySplitTiler {
 
         let counts = distribute(peerCount, across: regions)
         let peerFrames = zip(regions, counts).flatMap { split($0.0, into: $0.1) }
+        return TilingPlan(anchor: anchor, peerFrames: peerFrames)
+    }
+
+    /// Partitions the usable area around an arbitrary focused-window frame.
+    static func plan(around requestedAnchor: CGRect, in area: CGRect, peerCount: Int) -> TilingPlan {
+        guard peerCount > 0 else { return TilingPlan(anchor: requestedAnchor, peerFrames: []) }
+        let anchor = requestedAnchor.intersection(area)
+        let regions = [
+            CGRect(x: area.minX, y: area.minY, width: anchor.minX - area.minX, height: area.height),
+            CGRect(x: anchor.maxX, y: area.minY, width: area.maxX - anchor.maxX, height: area.height),
+            CGRect(x: anchor.minX, y: area.minY, width: anchor.width, height: anchor.minY - area.minY),
+            CGRect(x: anchor.minX, y: anchor.maxY, width: anchor.width, height: area.maxY - anchor.maxY)
+        ].filter { $0.width > 0 && $0.height > 0 }
+        guard !regions.isEmpty else { return TilingPlan(anchor: anchor, peerFrames: []) }
+        let selectedRegions = regions.sorted { $0.width * $0.height > $1.width * $1.height }
+            .prefix(peerCount)
+        let counts = distribute(peerCount, across: Array(selectedRegions))
+        let peerFrames = zip(selectedRegions, counts).flatMap { split($0.0, into: $0.1) }
         return TilingPlan(anchor: anchor, peerFrames: peerFrames)
     }
 
