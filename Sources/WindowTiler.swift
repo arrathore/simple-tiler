@@ -29,7 +29,7 @@ final class WindowTiler: @unchecked Sendable {
         // and a modifying event tap that consumes matched shortcut presses.
         let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
         guard AXIsProcessTrustedWithOptions(options) else {
-            fputs("Grant Accessibility access to this executable in System Settings > Privacy & Security > Accessibility, then run it again.\nExecutable: \(CommandLine.arguments[0])\n", stderr)
+            log("Grant Accessibility access to this executable in System Settings > Privacy & Security > Accessibility, then run it again.\nExecutable: \(CommandLine.arguments[0])\n")
             throw NSError(domain: "simple-tiler", code: 1)
         }
         // Listen for both halves of a matched keystroke so the target app sees neither one.
@@ -46,7 +46,7 @@ final class WindowTiler: @unchecked Sendable {
         runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
         CFRunLoopAddSource(CFRunLoopGetCurrent(), runLoopSource, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
-        print("simple-tiler is listening for shortcuts. Press Ctrl-C to quit.")
+        log("simple-tiler is listening for shortcuts. Press Ctrl-C to quit.")
         CFRunLoopRun()
     }
 
@@ -69,7 +69,7 @@ final class WindowTiler: @unchecked Sendable {
         suppressedKeyUps.insert(code)
 
         let command = match.key
-        fputs("Shortcut detected: \(command.rawValue)\n", stderr)
+        log("Shortcut detected: \(command.rawValue)\n")
         // AX calls can take much longer in some apps (Firefox in particular).
         // Return from the event-tap callback before touching another process so macOS
         // does not time out and disable the global shortcut listener.
@@ -78,7 +78,7 @@ final class WindowTiler: @unchecked Sendable {
         let targetAppName = targetApp?.localizedName ?? "the frontmost app"
         DispatchQueue.main.async { [weak self] in
             guard let targetProcessID else {
-                fputs("Could not determine the frontmost app.\n", stderr)
+                log("Could not determine the frontmost app.\n")
                 return
             }
             self?.apply(command, processID: targetProcessID, appName: targetAppName)
@@ -93,13 +93,13 @@ final class WindowTiler: @unchecked Sendable {
         let windowResult = AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &focusedWindow)
         guard windowResult == .success,
               let focusedWindow else {
-            fputs("Could not read the focused window in \(appName) (Accessibility error \(windowResult.rawValue)). Focus a standard app window and try again.\n", stderr)
+            log("Could not read the focused window in \(appName) (Accessibility error \(windowResult.rawValue)). Focus a standard app window and try again.\n")
             return
         }
         let window = focusedWindow as! AXUIElement
 
         guard let activeFrame = readFrame(of: window) else {
-            fputs("The focused window does not expose a movable and resizable frame.\n", stderr)
+            log("The focused window does not expose a movable and resizable frame.\n")
             return
         }
         let position = activeFrame.origin
@@ -139,7 +139,7 @@ final class WindowTiler: @unchecked Sendable {
             guard let resized = resizedFrame(for: command, current: currentFrame, in: area,
                                              step: configuration.resizeStep,
                                              affectsPeers: &resizeAffectsPeers) else {
-                fputs("Ignored \(command.rawValue); the moving edge has reached its limit.\n", stderr)
+                log("Ignored \(command.rawValue); the moving edge has reached its limit.\n")
                 return
             }
             if resizeAffectsPeers {
@@ -149,7 +149,7 @@ final class WindowTiler: @unchecked Sendable {
         } else {
             let direction: CGFloat = command == .displayLeft ? -1 : 1
             guard let destination = adjacentScreen(to: screen, direction: direction) else {
-                fputs("No display found to the \(direction < 0 ? "left" : "right") of this window.\n", stderr)
+                log("No display found to the \(direction < 0 ? "left" : "right") of this window.\n")
                 return
             }
             let sourceArea = screen.visibleFrame
@@ -181,7 +181,7 @@ final class WindowTiler: @unchecked Sendable {
                 currentFrames: peerWindows.map(\.currentFrame),
                 targetFrames: plan.peerFrames)
             peerFrames = assignment.map { plan.peerFrames[$0] }
-            fputs("Tiling plan for \(command.rawValue): \(peerWindows.count) peer window(s), anchor \(plan.anchor), peer frames \(plan.peerFrames).\n", stderr)
+            log("Tiling plan for \(command.rawValue): \(peerWindows.count) peer window(s), anchor \(plan.anchor), peer frames \(plan.peerFrames).\n")
         } else if command.isResize && resizeAffectsPeers, let resizeOriginalFrame {
             peerFrames = resizedPeerFrames(command: command, oldAnchor: resizeOriginalFrame,
                                            newAnchor: target, peers: peerWindows.map(\.currentFrame))
@@ -204,9 +204,9 @@ final class WindowTiler: @unchecked Sendable {
         }
 
         if command.layout != nil || command.isResize {
-            fputs("Applied \(command.rawValue); tiled \(tiledPeerCount) of \(peerFrames.count) peer window(s).\n", stderr)
+            log("Applied \(command.rawValue); tiled \(tiledPeerCount) of \(peerFrames.count) peer window(s).\n")
         } else {
-            fputs("Applied \(command.rawValue).\n", stderr)
+            log("Applied \(command.rawValue).\n")
         }
     }
 
@@ -215,7 +215,7 @@ final class WindowTiler: @unchecked Sendable {
                               in area: CGRect, step: CGFloat, affectsPeers: inout Bool) -> CGRect? {
         let horizontalEpsilon: CGFloat = 1
         // The menu bar can leave the AX frame inset from the usable top edge.
-        let verticalEpsilon: CGFloat = 30
+        let verticalEpsilon: CGFloat = 25
         switch command {
         case .increaseHorizontally:
             let touchesLeft = frame.minX <= area.minX + horizontalEpsilon
@@ -487,7 +487,7 @@ final class WindowTiler: @unchecked Sendable {
         if enhancedWasEnabled {
             disabledEnhancedUI = AXUIElementSetAttributeValue(app, enhancedUIAttribute, kCFBooleanFalse) == .success
             if disabledEnhancedUI {
-                fputs("Temporarily disabled AXEnhancedUserInterface for the window adjustment.\n", stderr)
+                log("Temporarily disabled AXEnhancedUserInterface for the window adjustment.\n")
             }
         }
         defer {
@@ -517,7 +517,7 @@ final class WindowTiler: @unchecked Sendable {
         if !approximatelyEqual(actual.size, accessibilityTarget.size) {
             guard setSize(accessibilityTarget.size, of: window) == .success,
                   let resized = readFrame(of: window) else {
-                fputs("Window resize failed.\n", stderr)
+                log("Window resize failed.\n")
                 return false
             }
             actual = resized
@@ -531,7 +531,7 @@ final class WindowTiler: @unchecked Sendable {
                                         height: actual.size.height + heightError)
                 guard setSize(correction, of: window) == .success,
                       let corrected = readFrame(of: window) else {
-                    fputs("Window size correction failed.\n", stderr)
+                    log("Window size correction failed.\n")
                     return false
                 }
                 actual = corrected
@@ -540,7 +540,7 @@ final class WindowTiler: @unchecked Sendable {
 
         if !approximatelyEqual(actual.origin, accessibilityTarget.origin) {
             guard setPosition(accessibilityTarget.origin, of: window) == .success else {
-                fputs("Window move failed.\n", stderr)
+                log("Window move failed.\n")
                 return false
             }
         }
@@ -550,26 +550,26 @@ final class WindowTiler: @unchecked Sendable {
             // the complete frame after all geometry changes.
             if !approximatelyEqual(finalFrame.size, accessibilityTarget.size),
                setSize(accessibilityTarget.size, of: window) != .success {
-                fputs("Window final size correction failed.\n", stderr)
+                log("Window final size correction failed.\n")
                 return false
             }
             if !approximatelyEqual(finalFrame.origin, accessibilityTarget.origin),
                setPosition(accessibilityTarget.origin, of: window) != .success {
-                fputs("Window final reposition failed.\n", stderr)
+                log("Window final reposition failed.\n")
                 return false
             }
             guard let verifiedFrame = readFrame(of: window), approximatelyEqual(verifiedFrame, accessibilityTarget) else {
-                fputs("The app accepted a different frame than requested.\n", stderr)
+                log("The app accepted a different frame than requested.\n")
                 return false
             }
         }
         if initialServerFrame != nil {
             guard let finalServerFrame = accessibilityWindowID(window).flatMap(windowServerFrame) else {
-                fputs("Could not verify the final WindowServer frame.\n", stderr)
+                log("Could not verify the final WindowServer frame.\n")
                 return false
             }
             guard approximatelyEqual(finalServerFrame, target) else {
-                fputs("WindowServer frame differs from tile: actual \(finalServerFrame.debugDescription), requested \(target.debugDescription).\n", stderr)
+                log("WindowServer frame differs from tile: actual \(finalServerFrame.debugDescription), requested \(target.debugDescription).\n")
                 return false
             }
         }

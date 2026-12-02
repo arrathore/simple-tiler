@@ -1,5 +1,13 @@
 import Foundation
 
+/// Set to false to silence runtime logging throughout the program.
+let loggingEnabled = false
+
+func log(_ message: String) {
+    guard loggingEnabled else { return }
+    fputs(message.hasSuffix("\n") ? message : "\(message)\n", stderr)
+}
+
 let defaultConfigURL = FileManager.default.homeDirectoryForCurrentUser
     .appendingPathComponent("Library/Application Support/simple-tiler/config.toml")
 
