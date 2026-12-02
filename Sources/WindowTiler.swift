@@ -113,6 +113,7 @@ final class WindowTiler: @unchecked Sendable {
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(center) }) ?? NSScreen.main else { return }
         var peerWindows: [TilingWindow] = []
         var resizeAffectsPeers = false
+        var resizeOriginalFrame: CGRect?
         let target: CGRect
         if let layout = command.layout {
             // The layout fractions are applied to visibleFrame, excluding the menu bar and Dock.
@@ -134,6 +135,7 @@ final class WindowTiler: @unchecked Sendable {
         } else if command.isResize {
             let area = screen.visibleFrame
             let currentFrame = CGRect(x: cocoaPoint.x, y: cocoaPoint.y, width: size.width, height: size.height)
+            resizeOriginalFrame = currentFrame
             guard let resized = resizedFrame(for: command, current: currentFrame, in: area,
                                              step: configuration.resizeStep,
                                              affectsPeers: &resizeAffectsPeers) else {
@@ -180,12 +182,9 @@ final class WindowTiler: @unchecked Sendable {
                 targetFrames: plan.peerFrames)
             peerFrames = assignment.map { plan.peerFrames[$0] }
             fputs("Tiling plan for \(command.rawValue): \(peerWindows.count) peer window(s), anchor \(plan.anchor), peer frames \(plan.peerFrames).\n", stderr)
-        } else if command.isResize && resizeAffectsPeers {
-            let plan = BinarySplitTiler.plan(around: target, in: screen.visibleFrame, peerCount: peerWindows.count)
-            operationTarget = plan.anchor
-            let assignment = BinarySplitTiler.minimumMovementAssignment(
-                currentFrames: peerWindows.map(\.currentFrame), targetFrames: plan.peerFrames)
-            peerFrames = assignment.map { plan.peerFrames[$0] }
+        } else if command.isResize && resizeAffectsPeers, let resizeOriginalFrame {
+            peerFrames = resizedPeerFrames(command: command, oldAnchor: resizeOriginalFrame,
+                                           newAnchor: target, peers: peerWindows.map(\.currentFrame))
         }
 
         let targetPosition = CGPoint(x: operationTarget.minX, y: primaryTop - operationTarget.maxY)
@@ -214,13 +213,13 @@ final class WindowTiler: @unchecked Sendable {
     /// Moves one frame edge by the configured step while holding its opposite edge fixed.
     private func resizedFrame(for command: WindowCommand, current frame: CGRect,
                               in area: CGRect, step: CGFloat, affectsPeers: inout Bool) -> CGRect? {
-        // AX frame bounds can sit inside the WindowServer frame by roughly a
-        // title-bar height. Treat that inset as touching the usable boundary.
-        let epsilon: CGFloat = 30
+        let horizontalEpsilon: CGFloat = 1
+        // The menu bar can leave the AX frame inset from the usable top edge.
+        let verticalEpsilon: CGFloat = 30
         switch command {
         case .increaseHorizontally:
-            let touchesLeft = frame.minX <= area.minX + epsilon
-            let touchesRight = frame.maxX >= area.maxX - epsilon
+            let touchesLeft = frame.minX <= area.minX + horizontalEpsilon
+            let touchesRight = frame.maxX >= area.maxX - horizontalEpsilon
             if touchesLeft && touchesRight { return nil }
             if touchesRight {
                 affectsPeers = true
@@ -237,8 +236,8 @@ final class WindowTiler: @unchecked Sendable {
             guard left < frame.minX || right > frame.maxX else { return nil }
             return CGRect(x: left, y: frame.minY, width: right - left, height: frame.height)
         case .decreaseHorizontally:
-            let touchesLeft = frame.minX <= area.minX + epsilon
-            let touchesRight = frame.maxX >= area.maxX - epsilon
+            let touchesLeft = frame.minX <= area.minX + horizontalEpsilon
+            let touchesRight = frame.maxX >= area.maxX - horizontalEpsilon
             affectsPeers = touchesLeft || touchesRight
             if touchesLeft && !touchesRight {
                 let right = max(frame.minX + 1, frame.maxX - step)
@@ -257,8 +256,8 @@ final class WindowTiler: @unchecked Sendable {
             return CGRect(x: frame.minX + delta, y: frame.minY,
                           width: frame.width - 2 * delta, height: frame.height)
         case .increaseVertically:
-            let touchesBottom = frame.minY <= area.minY + epsilon
-            let touchesTop = frame.maxY >= area.maxY - epsilon
+            let touchesBottom = frame.minY <= area.minY + verticalEpsilon
+            let touchesTop = frame.maxY >= area.maxY - verticalEpsilon
             if touchesBottom && touchesTop { return nil }
             if touchesTop {
                 affectsPeers = true
@@ -275,8 +274,8 @@ final class WindowTiler: @unchecked Sendable {
             guard bottom < frame.minY || top > frame.maxY else { return nil }
             return CGRect(x: frame.minX, y: bottom, width: frame.width, height: top - bottom)
         case .decreaseVertically:
-            let touchesBottom = frame.minY <= area.minY + epsilon
-            let touchesTop = frame.maxY >= area.maxY - epsilon
+            let touchesBottom = frame.minY <= area.minY + verticalEpsilon
+            let touchesTop = frame.maxY >= area.maxY - verticalEpsilon
             affectsPeers = touchesBottom || touchesTop
             if touchesBottom && !touchesTop {
                 let top = max(frame.minY + 1, frame.maxY - step)
@@ -296,6 +295,73 @@ final class WindowTiler: @unchecked Sendable {
                           width: frame.width, height: frame.height - 2 * delta)
         default:
             return nil
+        }
+    }
+
+    /// Moves only peer edges that shared a boundary with the active window,
+    /// preserving each peer's existing split on the perpendicular axis.
+    private func resizedPeerFrames(command: WindowCommand, oldAnchor: CGRect, newAnchor: CGRect,
+                                   peers: [CGRect]) -> [CGRect] {
+        let epsilon: CGFloat = 30
+        return peers.map { peer in
+            var frame = peer
+            switch command {
+            case .increaseHorizontally, .decreaseHorizontally:
+                let sharesColumn = abs(peer.minX - oldAnchor.minX) <= epsilon
+                    && abs(peer.maxX - oldAnchor.maxX) <= epsilon
+                if sharesColumn {
+                    // Keep vertically stacked windows in the same column aligned.
+                    if abs(newAnchor.minX - oldAnchor.minX) > 0.5 {
+                        frame.origin.x = newAnchor.minX
+                        frame.size.width = peer.maxX - newAnchor.minX
+                    }
+                    if abs(newAnchor.maxX - oldAnchor.maxX) > 0.5 {
+                        frame.size.width = newAnchor.maxX - frame.minX
+                    }
+                } else if peer.maxY > oldAnchor.minY + epsilon,
+                          peer.minY < oldAnchor.maxY - epsilon,
+                          abs(peer.minX - oldAnchor.maxX) <= epsilon {
+                    let edge = newAnchor.maxX
+                    guard edge < peer.maxX - 1 else { return peer }
+                    frame.origin.x = edge
+                    frame.size.width = peer.maxX - edge
+                } else if peer.maxY > oldAnchor.minY + epsilon,
+                          peer.minY < oldAnchor.maxY - epsilon,
+                          abs(peer.maxX - oldAnchor.minX) <= epsilon {
+                    let edge = newAnchor.minX
+                    guard edge > peer.minX + 1 else { return peer }
+                    frame.size.width = edge - peer.minX
+                }
+            case .increaseVertically, .decreaseVertically:
+                let sharesRow = abs(peer.minY - oldAnchor.minY) <= epsilon
+                    && abs(peer.maxY - oldAnchor.maxY) <= epsilon
+                if sharesRow {
+                    // Keep side-by-side windows in the same row aligned.
+                    if abs(newAnchor.minY - oldAnchor.minY) > 0.5 {
+                        frame.origin.y = newAnchor.minY
+                        frame.size.height = peer.maxY - newAnchor.minY
+                    }
+                    if abs(newAnchor.maxY - oldAnchor.maxY) > 0.5 {
+                        frame.size.height = newAnchor.maxY - frame.minY
+                    }
+                } else if peer.maxX > oldAnchor.minX + epsilon,
+                          peer.minX < oldAnchor.maxX - epsilon,
+                          abs(peer.maxY - oldAnchor.minY) <= epsilon {
+                    let edge = newAnchor.minY
+                    guard edge > peer.minY + 1 else { return peer }
+                    frame.size.height = edge - peer.minY
+                } else if peer.maxX > oldAnchor.minX + epsilon,
+                          peer.minX < oldAnchor.maxX - epsilon,
+                          abs(peer.minY - oldAnchor.maxY) <= epsilon {
+                    let edge = newAnchor.maxY
+                    guard edge < peer.maxY - 1 else { return peer }
+                    frame.origin.y = edge
+                    frame.size.height = peer.maxY - edge
+                }
+            default:
+                break
+            }
+            return frame
         }
     }
 
