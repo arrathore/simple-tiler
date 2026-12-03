@@ -8,9 +8,6 @@ struct TilingPlan {
 /// Partitions the usable area around the active window, then divides each free
 /// rectangle with a weighted binary tree so its assigned windows get equal area.
 enum BinarySplitTiler {
-    /// Leave a small clearance on both sides of vertical tile boundaries.
-    private static let verticalSplitGap: CGFloat = 25 // height of macOS title bar
-
     static func plan(layout: Layout, in area: CGRect, requestedAnchor: CGRect, peerCount: Int) -> TilingPlan {
         guard peerCount > 0 else { return TilingPlan(anchor: requestedAnchor, peerFrames: []) }
 
@@ -177,11 +174,10 @@ enum BinarySplitTiler {
         } else {
             let firstHeight = rect.height * firstFraction
             let boundary = rect.maxY - firstHeight
-            let halfGap = verticalSplitGap / 2
-            let first = CGRect(x: rect.minX, y: boundary + halfGap,
-                               width: rect.width, height: rect.maxY - boundary - halfGap)
+            let first = CGRect(x: rect.minX, y: boundary,
+                               width: rect.width, height: rect.maxY - boundary)
             let second = CGRect(x: rect.minX, y: rect.minY,
-                                width: rect.width, height: boundary - halfGap - rect.minY)
+                                width: rect.width, height: boundary - rect.minY)
             return split(first, into: firstCount) + split(second, into: secondCount)
         }
     }
@@ -195,22 +191,22 @@ enum BinarySplitTiler {
     }
 
     private static func topLeftQuarter(of area: CGRect) -> CGRect {
-        CGRect(x: area.minX, y: area.midY + verticalSplitGap / 2,
-               width: area.width / 2, height: area.height / 2 - verticalSplitGap / 2)
+        CGRect(x: area.minX, y: area.midY,
+               width: area.width / 2, height: area.height / 2)
     }
 
     private static func topRightQuarter(of area: CGRect) -> CGRect {
-        CGRect(x: area.midX, y: area.midY + verticalSplitGap / 2,
-               width: area.width / 2, height: area.height / 2 - verticalSplitGap / 2)
+        CGRect(x: area.midX, y: area.midY,
+               width: area.width / 2, height: area.height / 2)
     }
 
     private static func bottomLeftQuarter(of area: CGRect) -> CGRect {
         CGRect(x: area.minX, y: area.minY,
-               width: area.width / 2, height: area.height / 2 - verticalSplitGap / 2)
+               width: area.width / 2, height: area.height / 2)
     }
 
     private static func bottomRightQuarter(of area: CGRect) -> CGRect {
         CGRect(x: area.midX, y: area.minY,
-               width: area.width / 2, height: area.height / 2 - verticalSplitGap / 2)
+               width: area.width / 2, height: area.height / 2)
     }
 }
