@@ -117,23 +117,24 @@ final class WindowTiler: @unchecked Sendable {
         let target: CGRect
         if let layout = command.layout {
             // The layout fractions are applied to visibleFrame, excluding the menu bar and Dock.
-            let area = screen.visibleFrame
+            let area = usableFrame(for: screen)
             let (x, y, width, height) = layout.rectangle
             target = CGRect(x: area.minX + area.width * x,
                             y: area.minY + area.height * y,
                             width: area.width * width,
                             height: area.height * height)
         } else if command == .center {
-            target = CGRect(origin: CGPoint(x: screen.visibleFrame.midX - size.width / 2,
-                                            y: screen.visibleFrame.midY - size.height / 2), size: size)
+            let area = usableFrame(for: screen)
+            target = CGRect(origin: CGPoint(x: area.midX - size.width / 2,
+                                            y: area.midY - size.height / 2), size: size)
         } else if command == .almostMaximize {
-            let area = screen.visibleFrame
+            let area = usableFrame(for: screen)
             let targetSize = CGSize(width: area.width * 0.9, height: area.height * 0.9)
             target = CGRect(x: area.midX - targetSize.width / 2,
                             y: area.midY - targetSize.height / 2,
                             width: targetSize.width, height: targetSize.height)
         } else if command.isResize {
-            let area = screen.visibleFrame
+            let area = usableFrame(for: screen)
             let currentFrame = CGRect(x: cocoaPoint.x, y: cocoaPoint.y, width: size.width, height: size.height)
             resizeOriginalFrame = currentFrame
             guard let resized = resizedFrame(for: command, current: currentFrame, in: area,
@@ -152,8 +153,8 @@ final class WindowTiler: @unchecked Sendable {
                 log("No display found to the \(direction < 0 ? "left" : "right") of this window.\n")
                 return
             }
-            let sourceArea = screen.visibleFrame
-            let destinationArea = destination.visibleFrame
+            let sourceArea = usableFrame(for: screen)
+            let destinationArea = usableFrame(for: destination)
             // Preserve the window's size and relative position on the destination display.
             let relativeX = (cocoaPoint.x - sourceArea.minX) / sourceArea.width
             let relativeY = (cocoaPoint.y - sourceArea.minY) / sourceArea.height
@@ -173,7 +174,7 @@ final class WindowTiler: @unchecked Sendable {
             // Snapshot the other visible, resizable windows before changing any frames.
             peerWindows = visibleResizableWindows(on: screen, excluding: window)
             let plan = BinarySplitTiler.plan(layout: layout,
-                                             in: screen.visibleFrame,
+                                             in: usableFrame(for: screen),
                                              requestedAnchor: target,
                                              peerCount: peerWindows.count)
             operationTarget = plan.anchor
@@ -208,6 +209,19 @@ final class WindowTiler: @unchecked Sendable {
         } else {
             log("Applied \(command.rawValue).\n")
         }
+    }
+
+    /// Apply the primary display's menu bar inset on every display. On some macOS
+    /// configurations, secondary screens report a visibleFrame that reaches the
+    /// top edge even though windows there must leave room for the menu bar.
+    private func usableFrame(for screen: NSScreen) -> CGRect {
+        let visibleFrame = screen.visibleFrame
+        guard let primaryScreen = NSScreen.screens.first else { return visibleFrame }
+        let menuBarHeight = max(0, primaryScreen.frame.maxY - primaryScreen.visibleFrame.maxY)
+        let safeMaxY = min(visibleFrame.maxY, screen.frame.maxY - menuBarHeight)
+        guard safeMaxY < visibleFrame.maxY else { return visibleFrame }
+        return CGRect(x: visibleFrame.minX, y: visibleFrame.minY,
+                      width: visibleFrame.width, height: max(0, safeMaxY - visibleFrame.minY))
     }
 
     /// Moves one frame edge by the configured step while holding its opposite edge fixed.
