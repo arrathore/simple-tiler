@@ -1,7 +1,7 @@
 import Foundation
 
 /// Set to false to silence runtime logging throughout the program.
-let loggingEnabled = false
+let loggingEnabled = true
 
 func log(_ message: String) {
     guard loggingEnabled else { return }

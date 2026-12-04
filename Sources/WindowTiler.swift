@@ -21,6 +21,7 @@ final class WindowTiler: @unchecked Sendable {
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var suppressedKeyUps: Set<CGKeyCode> = []
+    private var excludedWindows: [AXUIElement] = []
 
     init(configuration: Configuration) { self.configuration = configuration }
 
@@ -98,6 +99,21 @@ final class WindowTiler: @unchecked Sendable {
         }
         let window = focusedWindow as! AXUIElement
 
+        if command == .exclude {
+            if !isExcluded(window) {
+                excludedWindows.append(window)
+                log("Excluded the focused window from tiling. Use Ctrl-Alt-H again to include it.\n")
+            } else {
+                excludedWindows.removeAll { CFEqual($0, window) }
+                log("Included the focused window in tiling.\n")
+            }
+            return
+        }
+        // Only a command that runs a layout makes its target a participant again.
+        if command.layout != nil {
+            excludedWindows.removeAll { CFEqual($0, window) }
+        }
+
         guard let activeFrame = readFrame(of: window) else {
             log("The focused window does not expose a movable and resizable frame.\n")
             return
@@ -111,7 +127,7 @@ final class WindowTiler: @unchecked Sendable {
         let cocoaPoint = CGPoint(x: position.x, y: primaryTop - position.y - size.height)
         let center = CGPoint(x: cocoaPoint.x + size.width / 2, y: cocoaPoint.y + size.height / 2)
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(center) }) ?? NSScreen.main else { return }
-        var peerWindows: [TilingWindow] = []
+        var peerWindows = visibleResizableWindows(on: screen, excluding: window)
         var resizeAffectsPeers = false
         var resizeOriginalFrame: CGRect?
         let target: CGRect
@@ -144,7 +160,7 @@ final class WindowTiler: @unchecked Sendable {
                 return
             }
             if resizeAffectsPeers {
-                peerWindows = visibleResizableWindows(on: screen, excluding: window)
+                excludedWindows.removeAll { CFEqual($0, window) }
             }
             target = resized
         } else {
@@ -172,7 +188,6 @@ final class WindowTiler: @unchecked Sendable {
         var operationTarget = target
         if let layout = command.layout {
             // Snapshot the other visible, resizable windows before changing any frames.
-            peerWindows = visibleResizableWindows(on: screen, excluding: window)
             let plan = BinarySplitTiler.plan(layout: layout,
                                              in: usableFrame(for: screen),
                                              requestedAnchor: target,
@@ -203,6 +218,14 @@ final class WindowTiler: @unchecked Sendable {
                 tiledPeerCount += 1
             }
         }
+
+        // AX has no public lower-window action. Raise the windows participating
+        // in this screen's tiled set after geometry changes so excluded windows
+        // remain behind them without changing the excluded windows' frames.
+        for peer in peerWindows {
+            _ = AXUIElementPerformAction(peer.element, kAXRaiseAction as CFString)
+        }
+        _ = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
 
         if command.layout != nil || command.isResize {
             log("Applied \(command.rawValue); tiled \(tiledPeerCount) of \(peerFrames.count) peer window(s).\n")
@@ -434,7 +457,7 @@ final class WindowTiler: @unchecked Sendable {
                 .filter { $0.2 <= 24 }
                 .min { $0.2 < $1.2 }?.0
             guard let window, isStandardWindow(window), isWindowMovableAndResizable(window),
-                  let accessibilityFrame = readFrame(of: window) else { continue }
+                  let accessibilityFrame = readFrame(of: window), !isExcluded(window) else { continue }
             if frameDistance(accessibilityFrame, from: cgFrame) > 24,
                accessibilityWindowID(window) != windowID { continue }
             matchedWindows[pid, default: []].append(window)
@@ -453,6 +476,10 @@ final class WindowTiler: @unchecked Sendable {
     private func isWindowAlreadyMatched(_ candidate: AXUIElement, for pid: pid_t,
                                         in matchedWindows: [pid_t: [AXUIElement]]) -> Bool {
         matchedWindows[pid, default: []].contains { CFEqual($0, candidate) }
+    }
+
+    private func isExcluded(_ window: AXUIElement) -> Bool {
+        excludedWindows.contains { CFEqual($0, window) }
     }
 
     private func isStandardWindow(_ window: AXUIElement) -> Bool {

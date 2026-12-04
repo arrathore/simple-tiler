@@ -25,6 +25,7 @@ enum WindowCommand: String, CaseIterable {
     case bottomLeft = "bottom-left", bottomRight = "bottom-right"
     case displayLeft = "display-left", displayRight = "display-right"
     case center, almostMaximize = "almost-maximize"
+    case exclude
     case increaseHorizontally = "increase-horizontally", decreaseHorizontally = "decrease-horizontally"
     case increaseVertically = "increase-vertically", decreaseVertically = "decrease-vertically"
 

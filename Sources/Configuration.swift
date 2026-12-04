@@ -95,7 +95,8 @@ struct Configuration {
         .increaseHorizontally: "ctrl+alt+cmd+shift+comma",
         .decreaseHorizontally: "ctrl+alt+cmd+shift+period",
         .increaseVertically: "ctrl+alt+cmd+shift+right-bracket",
-        .decreaseVertically: "ctrl+alt+cmd+shift+left-bracket"
+        .decreaseVertically: "ctrl+alt+cmd+shift+left-bracket",
+        .exclude: "ctrl+alt+h"
     ]
 
     /// Written by the `init` command when creating a new config file.
@@ -122,6 +123,7 @@ struct Configuration {
     decrease-horizontally = "ctrl+alt+down"
     increase-vertically = "ctrl+alt+shift+up"
     decrease-vertically = "ctrl+alt+shift+down"
+    exclude = "ctrl+alt+h"
     """
 
     init(contents: String) throws {
