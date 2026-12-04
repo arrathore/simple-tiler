@@ -127,7 +127,44 @@ final class WindowTiler: @unchecked Sendable {
         let cocoaPoint = CGPoint(x: position.x, y: primaryTop - position.y - size.height)
         let center = CGPoint(x: cocoaPoint.x + size.width / 2, y: cocoaPoint.y + size.height / 2)
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(center) }) ?? NSScreen.main else { return }
-        var peerWindows = visibleResizableWindows(on: screen, excluding: window)
+        let peerWindows = visibleResizableWindows(on: screen, excluding: window)
+        if command == .vertical {
+            // Vertical mode lays out the complete participating set as equal-width
+            // columns. Keep an excluded focused window untouched while still tiling peers.
+            var windows = peerWindows
+            if !isExcluded(window), isStandardWindow(window), isWindowMovableAndResizable(window) {
+                windows.insert(TilingWindow(element: window, application: app,
+                                            bundleIdentifier: NSRunningApplication(processIdentifier: processID)?.bundleIdentifier,
+                                            currentFrame: CGRect(x: cocoaPoint.x, y: cocoaPoint.y,
+                                                                width: size.width, height: size.height)), at: 0)
+            }
+            let area = usableFrame(for: screen)
+            if !windows.isEmpty {
+                let width = area.width / CGFloat(windows.count)
+                let targets = windows.indices.map { index in
+                    CGRect(x: area.minX + CGFloat(index) * width, y: area.minY,
+                           width: index == windows.count - 1 ? area.maxX - (area.minX + CGFloat(index) * width) : width,
+                           height: area.height)
+                }
+                let assignment = BinarySplitTiler.minimumMovementAssignment(
+                    currentFrames: windows.map(\.currentFrame), targetFrames: targets)
+                let primaryTop = NSScreen.screens.first?.frame.maxY ?? 0
+                var tiledCount = 0
+                for (index, item) in windows.enumerated() {
+                    let frame = targets[assignment[index]]
+                    let position = CGPoint(x: frame.minX, y: primaryTop - frame.maxY)
+                    if adjustFrame(CGRect(origin: position, size: frame.size), of: item.element,
+                                   in: item.application, bundleIdentifier: item.bundleIdentifier) {
+                        tiledCount += 1
+                    }
+                }
+                for item in windows { _ = AXUIElementPerformAction(item.element, kAXRaiseAction as CFString) }
+                log("Applied vertical; tiled \(tiledCount) of \(windows.count) window(s).\n")
+            } else {
+                log("Applied vertical; no eligible windows to tile.\n")
+            }
+            return
+        }
         var resizeAffectsPeers = false
         var resizeOriginalFrame: CGRect?
         let target: CGRect

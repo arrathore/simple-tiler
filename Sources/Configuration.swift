@@ -96,6 +96,7 @@ struct Configuration {
         .decreaseHorizontally: "ctrl+alt+cmd+shift+period",
         .increaseVertically: "ctrl+alt+cmd+shift+right-bracket",
         .decreaseVertically: "ctrl+alt+cmd+shift+left-bracket",
+        .vertical: "ctrl+alt+v",
         .exclude: "ctrl+alt+h"
     ]
 
@@ -112,6 +113,7 @@ struct Configuration {
     top-right = "ctrl+alt+i"
     bottom-left = "ctrl+alt+j"
     bottom-right = "ctrl+alt+k"
+    vertical = "ctrl+alt+v"
 
     display-left = "ctrl+alt+cmd+left"
     display-right = "ctrl+alt+cmd+right"

@@ -23,6 +23,7 @@ enum Layout: String, CaseIterable {
 enum WindowCommand: String, CaseIterable {
     case left, right, topLeft = "top-left", topRight = "top-right"
     case bottomLeft = "bottom-left", bottomRight = "bottom-right"
+    case vertical
     case displayLeft = "display-left", displayRight = "display-right"
     case center, almostMaximize = "almost-maximize"
     case exclude
