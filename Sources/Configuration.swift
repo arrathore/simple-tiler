@@ -104,20 +104,24 @@ struct Configuration {
     resize-step = 50
 
     [shortcuts]
-    left = "ctrl+alt+cmd+left"
-    right = "ctrl+alt+cmd+right"
-    top-left = "ctrl+alt+cmd+1"
-    top-right = "ctrl+alt+cmd+2"
-    bottom-left = "ctrl+alt+cmd+3"
-    bottom-right = "ctrl+alt+cmd+4"
-    display-left = "ctrl+alt+cmd+shift+left"
-    display-right = "ctrl+alt+cmd+shift+right"
-    center = "ctrl+alt+cmd+5"
-    almost-maximize = "ctrl+alt+cmd+6"
-    increase-horizontally = "ctrl+alt+cmd+shift+comma"
-    decrease-horizontally = "ctrl+alt+cmd+shift+period"
-    increase-vertically = "ctrl+alt+cmd+shift+right-bracket"
-    decrease-vertically = "ctrl+alt+cmd+shift+left-bracket"
+    left = "ctrl+alt+left"
+    right = "ctrl+alt+right"
+
+    top-left = "ctrl+alt+u"
+    top-right = "ctrl+alt+i"
+    bottom-left = "ctrl+alt+j"
+    bottom-right = "ctrl+alt+k"
+
+    display-left = "ctrl+alt+cmd+left"
+    display-right = "ctrl+alt+cmd+right"
+
+    center = "ctrl+alt+c"
+    almost-maximize = "ctrl+alt+/"
+
+    increase-horizontally = "ctrl+alt+up"
+    decrease-horizontally = "ctrl+alt+down"
+    increase-vertically = "ctrl+alt+shift+up"
+    decrease-vertically = "ctrl+alt+shift+down"
     """
 
     init(contents: String) throws {
