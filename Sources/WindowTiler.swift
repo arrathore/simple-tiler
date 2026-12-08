@@ -78,6 +78,10 @@ final class WindowTiler: @unchecked Sendable {
         let targetProcessID = targetApp?.processIdentifier
         let targetAppName = targetApp?.localizedName ?? "the frontmost app"
         DispatchQueue.main.async { [weak self] in
+            if command == .mouseLeft || command == .mouseRight {
+                self?.moveMouse(command)
+                return
+            }
             guard let targetProcessID else {
                 log("Could not determine the frontmost app.\n")
                 return
@@ -85,6 +89,35 @@ final class WindowTiler: @unchecked Sendable {
             self?.apply(command, processID: targetProcessID, appName: targetAppName)
         }
         return nil
+    }
+
+    /// Warp the pointer to the adjacent display, preserving its relative vertical position.
+    private func moveMouse(_ command: WindowCommand) {
+        guard let location = CGEvent(source: nil)?.location,
+              let primary = NSScreen.screens.first else {
+            log("Could not read the mouse position.\n")
+            return
+        }
+        let primaryTop = primary.frame.maxY
+        let cocoaLocation = CGPoint(x: location.x, y: primaryTop - location.y)
+        guard let source = NSScreen.screens.first(where: { $0.frame.contains(cocoaLocation) }) else {
+            log("Could not determine which display contains the mouse.\n")
+            return
+        }
+        let direction: CGFloat = command == .mouseLeft ? -1 : 1
+        guard let destination = adjacentScreen(to: source, direction: direction) else {
+            log("No display found to the \(direction < 0 ? "left" : "right") of the mouse.\n")
+            return
+        }
+        let relativeY = min(1, max(0, (cocoaLocation.y - source.frame.minY) / source.frame.height))
+        let x = direction < 0 ? destination.frame.maxX - 5 : destination.frame.minX + 5
+        let target = CGPoint(x: x, y: destination.frame.minY + relativeY * destination.frame.height)
+        let quartzTarget = CGPoint(x: target.x, y: primaryTop - target.y)
+        guard CGWarpMouseCursorPosition(quartzTarget) == .success else {
+            log("Could not move the mouse to the neighboring display.\n")
+            return
+        }
+        log("Moved the mouse to the display on the \(direction < 0 ? "left" : "right").\n")
     }
 
     private func apply(_ command: WindowCommand, processID: pid_t, appName: String) {

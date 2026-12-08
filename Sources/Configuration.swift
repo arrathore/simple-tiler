@@ -90,6 +90,8 @@ struct Configuration {
     private static let addedCommandDefaults: [WindowCommand: String] = [
         .displayLeft: "ctrl+alt+cmd+shift+left",
         .displayRight: "ctrl+alt+cmd+shift+right",
+        .mouseLeft: "ctrl+alt+shift+left",
+        .mouseRight: "ctrl+alt+shift+right",
         .center: "ctrl+alt+cmd+5",
         .almostMaximize: "ctrl+alt+cmd+6",
         .increaseHorizontally: "ctrl+alt+cmd+shift+comma",
@@ -117,6 +119,8 @@ struct Configuration {
 
     display-left = "ctrl+alt+cmd+left"
     display-right = "ctrl+alt+cmd+right"
+    mouse-left = "ctrl+alt+shift+left"
+    mouse-right = "ctrl+alt+shift+right"
 
     center = "ctrl+alt+c"
     almost-maximize = "ctrl+alt+/"
