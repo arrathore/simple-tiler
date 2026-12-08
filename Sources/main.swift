@@ -1,7 +1,7 @@
 import Foundation
 
-/// Set to false to silence runtime logging throughout the program.
-let loggingEnabled = true
+/// Runtime logging is enabled by default and can be controlled with CLI switches.
+let loggingEnabled = !CommandLine.arguments.dropFirst().contains("--no-logging")
 
 func log(_ message: String) {
     guard loggingEnabled else { return }
@@ -46,7 +46,7 @@ func main() {
             // `start()` runs the event loop until the user stops the process with Ctrl-C.
             try WindowTiler(configuration: config).start()
         default:
-            fputs("Usage: simple-tiler [init|validate|run] [--config PATH]\n", stderr)
+            fputs("Usage: simple-tiler [init|validate|run] [--config PATH] [--no-logging]\n", stderr)
             exit(2)
         }
     } catch {

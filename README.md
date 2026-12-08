@@ -17,7 +17,7 @@ The executable is created at `.build/release/simple-tiler`. `run` requests Acces
 
 ## Configuration
 
-The default config is `~/Library/Application Support/simple-tiler/config.toml`. Use `simple-tiler init` to create it. Pass `--config PATH` to use a different file.
+The default config is `~/Library/Application Support/simple-tiler/config.toml`. Use `simple-tiler init` to create it. Pass `--config PATH` to use a different file. Runtime logging is enabled by default; pass `--no-logging` to silence it.
 
 ```toml
 [settings]
