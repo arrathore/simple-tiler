@@ -222,7 +222,7 @@ final class WindowTiler: @unchecked Sendable {
         } else if command == .fullScreen {
             target = screen.frame
         } else if command.isResize {
-            let area = usableFrame(for: screen)
+            let area = tilingFrame(for: screen)
             let currentFrame = CGRect(x: cocoaPoint.x, y: cocoaPoint.y, width: size.width, height: size.height)
             resizeOriginalFrame = currentFrame
             guard let resized = resizedFrame(for: command, current: currentFrame, in: area,
@@ -414,6 +414,7 @@ final class WindowTiler: @unchecked Sendable {
     private func resizedPeerFrames(command: WindowCommand, oldAnchor: CGRect, newAnchor: CGRect,
                                    peers: [CGRect]) -> [CGRect] {
         let epsilon: CGFloat = 30
+        let gap = configuration.screenPadding
         return peers.map { peer in
             var frame = peer
             switch command {
@@ -431,15 +432,15 @@ final class WindowTiler: @unchecked Sendable {
                     }
                 } else if peer.maxY > oldAnchor.minY + epsilon,
                           peer.minY < oldAnchor.maxY - epsilon,
-                          abs(peer.minX - oldAnchor.maxX) <= epsilon {
-                    let edge = newAnchor.maxX
+                          abs(peer.minX - oldAnchor.maxX - gap) <= max(epsilon, gap * 0.1) {
+                    let edge = newAnchor.maxX + gap
                     guard edge < peer.maxX - 1 else { return peer }
                     frame.origin.x = edge
                     frame.size.width = peer.maxX - edge
                 } else if peer.maxY > oldAnchor.minY + epsilon,
                           peer.minY < oldAnchor.maxY - epsilon,
-                          abs(peer.maxX - oldAnchor.minX) <= epsilon {
-                    let edge = newAnchor.minX
+                          abs(oldAnchor.minX - peer.maxX - gap) <= max(epsilon, gap * 0.1) {
+                    let edge = newAnchor.minX - gap
                     guard edge > peer.minX + 1 else { return peer }
                     frame.size.width = edge - peer.minX
                 }
@@ -457,14 +458,14 @@ final class WindowTiler: @unchecked Sendable {
                     }
                 } else if peer.maxX > oldAnchor.minX + epsilon,
                           peer.minX < oldAnchor.maxX - epsilon,
-                          abs(peer.maxY - oldAnchor.minY) <= epsilon {
-                    let edge = newAnchor.minY
+                          abs(oldAnchor.minY - peer.maxY - gap) <= max(epsilon, gap * 0.1) {
+                    let edge = newAnchor.minY - gap
                     guard edge > peer.minY + 1 else { return peer }
                     frame.size.height = edge - peer.minY
                 } else if peer.maxX > oldAnchor.minX + epsilon,
                           peer.minX < oldAnchor.maxX - epsilon,
-                          abs(peer.minY - oldAnchor.maxY) <= epsilon {
-                    let edge = newAnchor.maxY
+                          abs(peer.minY - oldAnchor.maxY - gap) <= max(epsilon, gap * 0.1) {
+                    let edge = newAnchor.maxY + gap
                     guard edge < peer.maxY - 1 else { return peer }
                     frame.origin.y = edge
                     frame.size.height = peer.maxY - edge
