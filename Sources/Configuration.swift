@@ -94,6 +94,7 @@ struct Configuration {
         .mouseRight: "ctrl+alt+shift+right",
         .center: "ctrl+alt+cmd+5",
         .almostMaximize: "ctrl+alt+cmd+6",
+        .fullScreen: "ctrl+alt+enter",
         .increaseHorizontally: "ctrl+alt+cmd+shift+comma",
         .decreaseHorizontally: "ctrl+alt+cmd+shift+period",
         .increaseVertically: "ctrl+alt+cmd+shift+right-bracket",
@@ -124,6 +125,7 @@ struct Configuration {
 
     center = "ctrl+alt+c"
     almost-maximize = "ctrl+alt+/"
+    full-screen = "ctrl+alt+enter"
 
     increase-horizontally = "ctrl+alt+up"
     decrease-horizontally = "ctrl+alt+down"

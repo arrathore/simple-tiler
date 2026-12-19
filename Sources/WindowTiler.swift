@@ -219,6 +219,8 @@ final class WindowTiler: @unchecked Sendable {
             target = CGRect(x: area.midX - targetSize.width / 2,
                             y: area.midY - targetSize.height / 2,
                             width: targetSize.width, height: targetSize.height)
+        } else if command == .fullScreen {
+            target = screen.frame
         } else if command.isResize {
             let area = usableFrame(for: screen)
             let currentFrame = CGRect(x: cocoaPoint.x, y: cocoaPoint.y, width: size.width, height: size.height)
