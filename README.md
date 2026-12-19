@@ -22,6 +22,7 @@ The default config is `~/Library/Application Support/simple-tiler/config.toml`. 
 ```toml
 [settings]
 resize-step = 50
+screen-padding = 0
 
 [shortcuts]
 left = "ctrl+alt+left"
@@ -49,7 +50,7 @@ decrease-vertically = "ctrl+alt+shift+down"
 exclude = "ctrl+alt+h"
 ```
 
-`resize-step` sets the number of pixels each resize command adds or removes; it defaults to `50` when omitted. Available modifiers are `cmd`, `ctrl`, `alt`, and `shift`. Keys include letters, digits, punctuation, arrows, navigation keys, `f1` through `f20`, and numeric keypad keys. Use names such as `equal`, `minus`, `left-bracket`, and `keypad-1` when a punctuation symbol conflicts with the `+` separator. Run `simple-tiler validate` to check the file and duplicate bindings.
+`resize-step` sets the number of pixels each resize command adds or removes; it defaults to `50` when omitted. `screen-padding` sets the inset in points between tiled windows and the usable display edges, and the gap between adjacent tiled windows; it defaults to `0` and accepts fractional values. It applies to region layouts and vertical mode. Available modifiers are `cmd`, `ctrl`, `alt`, and `shift`. Keys include letters, digits, punctuation, arrows, navigation keys, `f1` through `f20`, and numeric keypad keys. Use names such as `equal`, `minus`, `left-bracket`, and `keypad-1` when a punctuation symbol conflicts with the `+` separator. Run `simple-tiler validate` to check the file and duplicate bindings.
 
 ## Behavior
 

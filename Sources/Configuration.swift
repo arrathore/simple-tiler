@@ -68,6 +68,7 @@ enum ConfigError: Error, CustomStringConvertible {
     case missingShortcut(String)
     case duplicateShortcut(String, String)
     case invalidResizeStep
+    case invalidScreenPadding
 
     var description: String {
         switch self {
@@ -76,6 +77,7 @@ enum ConfigError: Error, CustomStringConvertible {
         case .missingShortcut(let name): return "Missing shortcut for \(name)"
         case .duplicateShortcut(let first, let second): return "\(second) duplicates the shortcut for \(first)"
         case .invalidResizeStep: return "resize-step must be a positive whole number of pixels"
+        case .invalidScreenPadding: return "screen-padding must be a non-negative number of points"
         }
     }
 }
@@ -84,7 +86,9 @@ enum ConfigError: Error, CustomStringConvertible {
 struct Configuration {
     let shortcuts: [WindowCommand: Shortcut]
     let resizeStep: CGFloat
+    let screenPadding: CGFloat
     private static let defaultResizeStep: CGFloat = 50
+    private static let defaultScreenPadding: CGFloat = 0
 
     // New commands have defaults so config files created by older versions still load.
     private static let addedCommandDefaults: [WindowCommand: String] = [
@@ -107,6 +111,7 @@ struct Configuration {
     static let sample = """
     [settings]
     resize-step = 50
+    screen-padding = 0
 
     [shortcuts]
     left = "ctrl+alt+left"
@@ -125,7 +130,7 @@ struct Configuration {
 
     center = "ctrl+alt+c"
     almost-maximize = "ctrl+alt+/"
-    full-screen = "ctrl+alt+enter"
+    full-screen = "ctrl+alt+enter"fg
 
     increase-horizontally = "ctrl+alt+up"
     decrease-horizontally = "ctrl+alt+down"
@@ -138,6 +143,7 @@ struct Configuration {
         var values: [String: String] = [:]
         var table: String?
         var resizeStep = Self.defaultResizeStep
+        var screenPadding = Self.defaultScreenPadding
         for (index, rawLine) in contents.components(separatedBy: .newlines).enumerated() {
             // This intentionally supports the small TOML subset used by settings and shortcuts.
             let line = rawLine.split(separator: "#", maxSplits: 1).first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
@@ -152,9 +158,17 @@ struct Configuration {
             let name = line[..<equals].trimmingCharacters(in: .whitespaces)
             let rawValue = line[line.index(after: equals)...].trimmingCharacters(in: .whitespaces)
             if table == "settings" {
-                guard name == "resize-step", let parsedStep = Double(rawValue), parsedStep > 0,
-                      parsedStep.isFinite, parsedStep.rounded() == parsedStep else { throw ConfigError.invalidResizeStep }
-                resizeStep = CGFloat(parsedStep)
+                if name == "resize-step" {
+                    guard let parsedStep = Double(rawValue), parsedStep > 0,
+                          parsedStep.isFinite, parsedStep.rounded() == parsedStep else { throw ConfigError.invalidResizeStep }
+                    resizeStep = CGFloat(parsedStep)
+                } else if name == "screen-padding" {
+                    guard let parsedPadding = Double(rawValue), parsedPadding >= 0,
+                          parsedPadding.isFinite else { throw ConfigError.invalidScreenPadding }
+                    screenPadding = CGFloat(parsedPadding)
+                } else {
+                    throw ConfigError.invalidLine(index + 1)
+                }
             } else {
                 guard rawValue.count >= 2, rawValue.first == "\"", rawValue.last == "\"" else { throw ConfigError.invalidLine(index + 1) }
                 values[name] = String(rawValue.dropFirst().dropLast())
@@ -176,5 +190,6 @@ struct Configuration {
         }
         shortcuts = parsed
         self.resizeStep = resizeStep
+        self.screenPadding = screenPadding
     }
 }

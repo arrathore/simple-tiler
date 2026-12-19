@@ -171,14 +171,14 @@ final class WindowTiler: @unchecked Sendable {
                                             currentFrame: CGRect(x: cocoaPoint.x, y: cocoaPoint.y,
                                                                 width: size.width, height: size.height)), at: 0)
             }
-            let area = usableFrame(for: screen)
+            let area = tilingFrame(for: screen)
             if !windows.isEmpty {
                 let width = area.width / CGFloat(windows.count)
                 let targets = windows.indices.map { index in
                     CGRect(x: area.minX + CGFloat(index) * width, y: area.minY,
                            width: index == windows.count - 1 ? area.maxX - (area.minX + CGFloat(index) * width) : width,
                            height: area.height)
-                }
+                }.map { addingGaps(to: $0, within: area) }
                 let assignment = BinarySplitTiler.minimumMovementAssignment(
                     currentFrames: windows.map(\.currentFrame), targetFrames: targets)
                 let primaryTop = NSScreen.screens.first?.frame.maxY ?? 0
@@ -203,7 +203,7 @@ final class WindowTiler: @unchecked Sendable {
         let target: CGRect
         if let layout = command.layout {
             // The layout fractions are applied to visibleFrame, excluding the menu bar and Dock.
-            let area = usableFrame(for: screen)
+            let area = tilingFrame(for: screen)
             let (x, y, width, height) = layout.rectangle
             target = CGRect(x: area.minX + area.width * x,
                             y: area.minY + area.height * y,
@@ -261,14 +261,16 @@ final class WindowTiler: @unchecked Sendable {
         if let layout = command.layout {
             // Snapshot the other visible, resizable windows before changing any frames.
             let plan = BinarySplitTiler.plan(layout: layout,
-                                             in: usableFrame(for: screen),
+                                             in: tilingFrame(for: screen),
                                              requestedAnchor: target,
                                              peerCount: peerWindows.count)
-            operationTarget = plan.anchor
+            let area = tilingFrame(for: screen)
+            operationTarget = addingGaps(to: plan.anchor, within: area)
+            let peerTargets = plan.peerFrames.map { addingGaps(to: $0, within: area) }
             let assignment = BinarySplitTiler.minimumMovementAssignment(
                 currentFrames: peerWindows.map(\.currentFrame),
-                targetFrames: plan.peerFrames)
-            peerFrames = assignment.map { plan.peerFrames[$0] }
+                targetFrames: peerTargets)
+            peerFrames = assignment.map { peerTargets[$0] }
             log("Tiling plan for \(command.rawValue): \(peerWindows.count) peer window(s), anchor \(plan.anchor), peer frames \(plan.peerFrames).\n")
         } else if command.isResize && resizeAffectsPeers, let resizeOriginalFrame {
             peerFrames = resizedPeerFrames(command: command, oldAnchor: resizeOriginalFrame,
@@ -770,6 +772,29 @@ final class WindowTiler: @unchecked Sendable {
             if firstDistance != secondDistance { return firstDistance < secondDistance }
             return abs(first.frame.midY - source.frame.midY) < abs(second.frame.midY - source.frame.midY)
         }
+    }
+
+    /// Apply the configured edge margin to the area used by tiling layouts.
+    private func tilingFrame(for screen: NSScreen) -> CGRect {
+        let area = usableFrame(for: screen)
+        let horizontalPadding = min(configuration.screenPadding, area.width / 2)
+        let verticalPadding = min(configuration.screenPadding, area.height / 2)
+        return area.insetBy(dx: horizontalPadding, dy: verticalPadding)
+    }
+
+    /// Shrink cells on shared sides by half the gap, leaving outer padding to
+    /// the already-inset tiling area.
+    private func addingGaps(to frame: CGRect, within area: CGRect) -> CGRect {
+        let halfGap = configuration.screenPadding / 2
+        guard halfGap > 0 else { return frame }
+        let epsilon: CGFloat = 0.01
+        let left = abs(frame.minX - area.minX) > epsilon ? halfGap : 0
+        let right = abs(frame.maxX - area.maxX) > epsilon ? halfGap : 0
+        let bottom = abs(frame.minY - area.minY) > epsilon ? halfGap : 0
+        let top = abs(frame.maxY - area.maxY) > epsilon ? halfGap : 0
+        return CGRect(x: frame.minX + left, y: frame.minY + bottom,
+                      width: max(0, frame.width - left - right),
+                      height: max(0, frame.height - bottom - top))
     }
 }
 
